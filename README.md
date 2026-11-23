@@ -30,13 +30,58 @@ The plug-in installs its project-owned SoundBase shell from
 `vendor/soundbase-plugin-shell`; its changes keep effective configuration and
 automatic bandwidth controls consistent with the analyzer's readback.
 
-## Using it
+## Install a test release without SoundBase Lab
 
-1. Put the analyzer on the show network and note its address
-   (on the unit: **System > Interface > LAN**).
-2. In SoundBase, either add the address to the plugin's **Analyzer addresses**
-   setting so it is found automatically, or add a device by IP address.
-3. Start a live scan.
+These instructions install the plugin directly into SoundBase Desktop for
+testing with a SHA851A, SHA852A, SHA861A, or SHA862A. The release includes
+its JavaScript dependencies; you do not need Node.js, npm, NI-VISA, or a
+Siglent driver installed separately.
+
+1. Quit SoundBase Desktop.
+2. Open the [GitHub Releases page](https://github.com/mbsound/soundbase-plugin-siglent-sha/releases/latest)
+   and download `siglent-sha850a-0.1.0.zip` from **Assets**. Do not use the
+   automatically generated **Source code** archives: they do not include the
+   dependencies needed to run the plugin.
+3. Extract the zip. It contains a `siglent-sha850a-pack` folder; rename that
+   folder to `siglent-sha850a`.
+4. Place the folder in the SoundBase Desktop plugins directory:
+   - **macOS:** `~/Library/Application Support/SoundBase Desktop/plugins/`
+     (in Finder, use **Go > Go to Folder** and paste the path).
+   - **Windows:** `%APPDATA%\SoundBase Desktop\plugins\`
+     (paste the path into File Explorer's address bar).
+
+   Create the `plugins` directory if necessary. The resulting path must end in
+   `plugins/siglent-sha850a/soundbase-plugin.json`; `main.js` and
+   `node_modules` must be in that same `siglent-sha850a` folder. If another
+   copy of this plugin is already installed, keep only one copy. Back up an
+   existing folder before replacing it.
+5. Start SoundBase Desktop. Open **Settings > Plugins**, find **Siglent
+   SHA850A / SHA860A**, and enable it if needed. Its log is available there
+   if it does not start.
+
+To remove the test installation, quit SoundBase Desktop and remove the
+`siglent-sha850a` folder from the plugins directory.
+
+## Connect and test a real analyzer
+
+1. Connect the analyzer and computer to a reachable network and note the
+   analyzer's IP address under **System > Interface > LAN**. Confirm the
+   analyzer model and firmware under its system information screen.
+2. Open a SoundBase project, then open **Live Scan Data Settings** from the
+   gear beside the plot's **Live** button. Select the exact analyzer model
+   under **Select a device**. Enter its IP address, leave **Connection** on
+   **Automatic** and leave **Port** blank, then save.
+3. Set a suitable frequency range and start **Live**. Compare the trace and
+   its frequency and amplitude with the analyzer's screen. Change RBW, VBW,
+   detector, attenuation, preamp, reference level and point count; verify that
+   the analyzer and SoundBase respond as expected. Stop and restart the scan.
+4. If a connection fails, try **SCPI socket** and **VXI-11** individually.
+   The plugin log in **Settings > Plugins** identifies the transport and
+   includes command or connection errors.
+
+Please report the model, firmware, computer OS, SoundBase version, connection
+type, settings, observed behavior, and relevant plugin log. The checklist
+below covers additional cases to try.
 
 When SoundBase starts a scan the plugin sets the analyzer sweeping
 continuously, and it sweeps on its own until SoundBase stops the scan, when
