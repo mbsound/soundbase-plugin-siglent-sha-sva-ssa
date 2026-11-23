@@ -1,0 +1,170 @@
+{
+  "manifestVersion": 1,
+  "id": "siglent-sha850a",
+  "name": "Siglent SHA850A / SHA860A",
+  "version": "0.1.0",
+  "license": "MIT",
+  "platforms": [
+    "darwin-arm64",
+    "darwin-x64",
+    "win32-x64"
+  ],
+  "maintainers": [
+    {
+      "name": "Matt Bell",
+      "email": "matt@mbsound.org"
+    }
+  ],
+  "contract": {
+    "core": "1.5",
+    "modules": {
+      "SpectrumAnalyzer": "1.3"
+    }
+  },
+  "runtime": {
+    "type": "node",
+    "entrypoint": "main.js"
+  },
+  "deployment": [
+    "managed"
+  ],
+  "template": {
+    "name": "soundbase-plugin-template",
+    "version": "1.0.18"
+  },
+  "products": [
+    {
+      "deviceTypeId": "plugin:siglent-sha850a/sha852a",
+      "manufacturer": {
+        "id": "siglent",
+        "name": "Siglent"
+      },
+      "model": {
+        "id": "sha852a",
+        "name": "SHA852A",
+        "displayName": "Siglent SHA852A (LAN, 7.5 GHz)"
+      },
+      "family": {
+        "id": "siglent-sha850a",
+        "name": "SHA850A"
+      },
+      "capabilities": {
+        "spectrumAnalyzer": true
+      },
+      "traits": {
+        "isSpectrumAnalyzer": true
+      }
+    },
+    {
+      "deviceTypeId": "plugin:siglent-sha850a/sha851a",
+      "manufacturer": {
+        "id": "siglent",
+        "name": "Siglent"
+      },
+      "model": {
+        "id": "sha851a",
+        "name": "SHA851A",
+        "displayName": "Siglent SHA851A (LAN, 3.6 GHz)"
+      },
+      "family": {
+        "id": "siglent-sha850a",
+        "name": "SHA850A"
+      },
+      "capabilities": {
+        "spectrumAnalyzer": true
+      },
+      "traits": {
+        "isSpectrumAnalyzer": true
+      }
+    },
+    {
+      "deviceTypeId": "plugin:siglent-sha850a/sha861a",
+      "manufacturer": {
+        "id": "siglent",
+        "name": "Siglent"
+      },
+      "model": {
+        "id": "sha861a",
+        "name": "SHA861A",
+        "displayName": "Siglent SHA861A (LAN, 3.6 GHz)"
+      },
+      "family": {
+        "id": "siglent-sha860a",
+        "name": "SHA860A"
+      },
+      "capabilities": {
+        "spectrumAnalyzer": true
+      },
+      "traits": {
+        "isSpectrumAnalyzer": true
+      }
+    },
+    {
+      "deviceTypeId": "plugin:siglent-sha850a/sha862a",
+      "manufacturer": {
+        "id": "siglent",
+        "name": "Siglent"
+      },
+      "model": {
+        "id": "sha862a",
+        "name": "SHA862A",
+        "displayName": "Siglent SHA862A (LAN, 7.5 GHz)"
+      },
+      "family": {
+        "id": "siglent-sha860a",
+        "name": "SHA860A"
+      },
+      "capabilities": {
+        "spectrumAnalyzer": true
+      },
+      "traits": {
+        "isSpectrumAnalyzer": true
+      }
+    }
+  ],
+  "pluginConfigFields": [
+    {
+      "id": "addresses",
+      "type": "textinput",
+      "label": "Analyzer addresses",
+      "help": "IP addresses or hostnames of SHA850A or SHA860A analyzers on the show network, separated by commas. Each one is probed while SoundBase is looking for devices. You can also add a unit by address from the device picker instead."
+    }
+  ],
+  "stateKeys": [],
+  "deviceConfigFields": [
+    {
+      "id": "host",
+      "type": "textinput",
+      "label": "IP address",
+      "required": true,
+      "help": "The analyzer's address on the network. Find it on the analyzer under System > Interface > LAN."
+    },
+    {
+      "id": "connection",
+      "type": "dropdown",
+      "label": "Connection",
+      "default": "auto",
+      "choices": [
+        {
+          "id": "auto",
+          "label": "Automatic"
+        },
+        {
+          "id": "socket",
+          "label": "SCPI socket (port 5025)"
+        },
+        {
+          "id": "vxi11",
+          "label": "VXI-11"
+        }
+      ],
+      "help": "Automatic tries VXI-11 first and falls back to the SCPI socket. Pick one only if the other misbehaves."
+    },
+    {
+      "id": "port",
+      "type": "number",
+      "label": "Port",
+      "help": "Leave empty. Set this only if the analyzer is reached through a forwarded or non-standard port."
+    }
+  ]
+}

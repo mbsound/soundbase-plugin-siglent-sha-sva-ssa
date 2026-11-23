@@ -1,0 +1,41 @@
+{
+  "name": "@soundbase/plugin-shell",
+  "version": "0.13.0-sha850a.4",
+  "description": "Runtime for SoundBase plugins: serves the core plugin API and the SpectrumAnalyzer module so authors only write a device adapter.",
+  "license": "BUSL-1.1",
+  "homepage": "https://github.com/showcodesolutions/SoundBase/tree/main/plugins/plugin-shell#readme",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/showcodesolutions/SoundBase.git",
+    "directory": "plugins/plugin-shell"
+  },
+  "bugs": {
+    "url": "https://github.com/showcodesolutions/SoundBase/issues"
+  },
+  "keywords": [
+    "soundbase",
+    "plugin",
+    "spectrum-analyzer",
+    "sdk"
+  ],
+  "publishConfig": {
+    "access": "public"
+  },
+  "type": "module",
+  "main": "src/index.js",
+  "exports": {
+    ".": "./src/index.js"
+  },
+  "engines": {
+    "node": ">=20"
+  },
+  "files": [
+    "src"
+  ],
+  "dependencies": {
+    "@soundbase/plugin-contract": "^0.13.0"
+  },
+  "scripts": {
+    "test": "node --test __tests__/*.test.js"
+  }
+}

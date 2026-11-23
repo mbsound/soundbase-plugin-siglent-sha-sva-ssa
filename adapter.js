@@ -1,0 +1,542 @@
+// SoundBase adapter for the Siglent SHA851A / SHA852A / SHA861A / SHA862A.
+//
+// This file knows the SoundBase contract: what open() must report, how
+// applyConfig() echoes, what a trace looks like. driver/sha850a.js knows the
+// instrument. Nothing here touches the wire directly.
+//
+// The analyzer is addressed by IP. Users either list addresses in the plugin
+// settings, so discovery finds the units that answer, or add a unit by address
+// from the device picker.
+
+import {
+  SHA850A,
+  probe,
+  maxFrequencyFor,
+  MODEL_PATTERN,
+  CONNECTIONS,
+  MIN_FREQUENCY_HZ,
+  RBW_HZ,
+  VBW_HZ,
+  MIN_REF_LEVEL_DBM,
+  MAX_REF_LEVEL_DBM,
+  DETECTORS,
+  SWEEP_RULES,
+} from './driver/sha850a.js';
+
+export const PRODUCT = 'plugin:siglent-sha850a/sha852a';
+export const PRODUCT_SHA851A = 'plugin:siglent-sha850a/sha851a';
+export const PRODUCT_SHA861A = 'plugin:siglent-sha850a/sha861a';
+export const PRODUCT_SHA862A = 'plugin:siglent-sha850a/sha862a';
+
+const PRODUCTS = {
+  SHA851A: PRODUCT_SHA851A,
+  SHA852A: PRODUCT,
+  SHA861A: PRODUCT_SHA861A,
+  SHA862A: PRODUCT_SHA862A,
+};
+const productFor = (model) => PRODUCTS[String(model ?? '').toUpperCase()];
+
+/** Above this, a live view is not live; tell the user why. */
+const SLOW_SWEEP_WARNING_MS = 10_000;
+
+/** Used until SoundBase sets a reference level of its own. */
+const DEFAULT_REF_LEVEL_DBM = -20;
+
+const DEFAULT_POINT_COUNT = 1001;
+
+/** What the plugin adds on top of the instrument's own sweep time. */
+const SWEEP_OVERHEAD_MS = 400;
+/** Never ask for the trace more often than this, however fast the sweep. */
+const MIN_TRACE_INTERVAL_MS = 50;
+const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+
+const ATTENUATION_CHOICES = [
+  { id: 'auto', label: 'Auto' },
+  ...[0, 6, 10, 16, 20, 30, 40, 50].map((db) => ({ id: String(db), label: `${db} dB` })),
+];
+
+const DETECTOR_CHOICES = [
+  { id: 'POS', label: 'Pos Peak' },
+  { id: 'NEG', label: 'Neg Peak' },
+  { id: 'SAMP', label: 'Sample' },
+  { id: 'NORM', label: 'Normal' },
+  { id: 'AVER', label: 'Average' },
+];
+const VBW_CHOICES = [
+  { id: 'auto', label: 'Auto' },
+  ...VBW_HZ.map((hz) => ({
+    id: String(hz),
+    label: hz >= 1e6 ? `${hz / 1e6} MHz` : hz >= 1e3 ? `${hz / 1e3} kHz` : `${hz} Hz`,
+  })),
+];
+
+const isNum = (v) => typeof v === 'number' && Number.isFinite(v);
+
+export async function discoverDevices(pluginConfig = {}) {
+  const addresses = parseAddresses(pluginConfig.addresses);
+  const found = await Promise.all(
+    addresses.map(async ({ host, port }) => {
+      const identity = await probe({ host, port });
+      if (!identity || !MODEL_PATTERN.test(identity.model)) return null;
+      return {
+        id: deviceId(host, port),
+        name: `${identity.model} ${identity.serial ?? ''} (${host})`.replace('  ', ' '),
+        product: productFor(identity.model),
+        transport: { kind: identity.transport, host, ...(port ? { port } : {}) },
+      };
+    })
+  );
+  return found.filter(Boolean);
+}
+
+export function createSpectrumAnalyzerAdapter(device, pluginConfig) {
+  return new SHA850AAdapter(device, pluginConfig);
+}
+
+class SHA850AAdapter {
+  constructor(device) {
+    const { host, port, connection } = addressOf(device);
+    this.deviceProduct = device?.product;
+    this.host = host;
+    this.port = port;
+    this.connection = connection;
+    this.instrument = null;
+    this.preampRefused = false;
+    this.effective = null;
+    this.sweepTimeMs = 0;
+    this.traceNotBefore = 0;
+    this.sweeping = false;
+    this.lock = Promise.resolve();
+    /** assigned by the shell */
+    this.onFatal = null;
+    this.onWarnings = null;
+    this.onEffectiveConfig = null;
+  }
+
+  /** Run `fn` with exclusive use of the instrument. */
+  exclusive(fn) {
+    const run = this.lock.then(fn, fn);
+    this.lock = run.catch(() => {});
+    return run;
+  }
+
+  async open() {
+    const instrument = new SHA850A({
+      host: this.host,
+      port: this.port,
+      connection: this.connection,
+    });
+    instrument.onFatal = (err) =>
+      this.onFatal?.(
+        new Error(
+          `Lost the connection to the analyzer at ${this.host}: ${err?.message ?? 'connection closed'}`
+        )
+      );
+    try {
+      await instrument.connect();
+    } catch (err) {
+      throw new Error(
+        `Could not reach a Siglent analyzer at ${this.host}: ${err.message}. ` +
+          'Check the address, that the analyzer is on the same network, and its LAN settings under System > Interface > LAN.'
+      );
+    }
+    const identity = instrument.identity;
+    if (!MODEL_PATTERN.test(identity.model ?? '')) {
+      await instrument.close();
+      throw new Error(
+        `${this.host} is a ${identity.manufacturer} ${identity.model}, not a supported SHA851A, SHA852A, SHA861A, or SHA862A analyzer.`
+      );
+    }
+    if (deviceProductMismatch(this.deviceProduct, identity.model)) {
+      await instrument.close();
+      throw new Error(
+        `The analyzer at ${this.host} is a ${identity.model}, but the selected product is ${this.deviceProduct}. Select the matching model in SoundBase.`
+      );
+    }
+    this.instrument = instrument;
+    try {
+      await instrument.prepare();
+    } catch (err) {
+      this.instrument = null;
+      await instrument.close();
+      throw new Error(
+        `The ${identity.model} at ${this.host} answered but could not be set up for sweeping: ${err.message}`
+      );
+    }
+    console.log(
+      `[net:${this.host}] ${identity.model} firmware ${identity.firmware ?? '?'} over ${instrument.transport}`
+    );
+
+    return {
+      capabilities: {
+        minFrequencyHz: MIN_FREQUENCY_HZ,
+        maxFrequencyHz: maxFrequencyFor(identity.model),
+        rbwHz: [...RBW_HZ],
+        vbwHz: [...VBW_HZ],
+        minRefLevelDbm: MIN_REF_LEVEL_DBM,
+        maxRefLevelDbm: MAX_REF_LEVEL_DBM,
+        controls: [
+          {
+            id: 'detector',
+            type: 'dropdown',
+            label: 'Detector',
+            default: 'POS',
+            choices: DETECTOR_CHOICES,
+            help: 'Positive peak is the safe choice for finding occupied channels: it never under-reads a carrier.',
+          },
+          {
+            id: 'attenuation',
+            type: 'dropdown',
+            label: 'Attenuation',
+            default: 'auto',
+            choices: ATTENUATION_CHOICES,
+            help: 'Auto couples the attenuator to the reference level. Raise it if strong nearby transmitters are compressing the front end.',
+          },
+          {
+            id: 'preamp',
+            type: 'dropdown',
+            label: 'Preamplifier',
+            default: 'on',
+            choices: [
+              { id: 'on', label: 'On' },
+              { id: 'off', label: 'Off' },
+            ],
+            help: 'Internal preamp. On lowers the noise floor so weak carriers show. Switch it off next to strong transmitters.',
+          },
+          {
+            id: 'sweepRule',
+            type: 'dropdown',
+            label: 'Sweep rule',
+            default: 'normal',
+            choices: [
+              { id: 'normal', label: 'Normal' },
+              { id: 'accuracy', label: 'Accuracy' },
+            ],
+            help: 'How the analyzer picks its automatic sweep time. Accuracy sweeps about four times slower.',
+          },
+          {
+            id: 'vbwHz',
+            type: 'dropdown',
+            label: 'VBW',
+            default: 'auto',
+            choices: VBW_CHOICES,
+            help: 'Video bandwidth. Auto couples VBW to RBW.',
+          },
+          {
+            id: 'refLevelDbm',
+            type: 'number',
+            label: 'Ref level',
+            unit: 'dBm',
+            default: DEFAULT_REF_LEVEL_DBM,
+            min: MIN_REF_LEVEL_DBM,
+            max: MAX_REF_LEVEL_DBM,
+            step: 1,
+            help: 'Reference level at the top of the analyzer display.',
+          },
+        ],
+      },
+      identity: {
+        manufacturer: identity.manufacturer,
+        model: identity.model,
+        firmware: identity.firmware,
+        serial: identity.serial,
+      },
+    };
+  }
+
+  applyConfig(cfg = {}) {
+    return this.exclusive(() => this.#applyConfig(cfg));
+  }
+
+  async #applyConfig(cfg) {
+    const instrument = this.#requireInstrument();
+    const previous = this.effective ?? { controls: {} };
+    const effective = { controls: { ...previous.controls }, resolved: {} };
+
+    // -- frequency range
+    if (isNum(cfg.startHz) || isNum(cfg.stopHz) || !isNum(previous.startHz)) {
+      const current =
+        isNum(previous.startHz) && isNum(previous.stopHz)
+          ? previous
+          : await instrument.getFrequencyRange();
+      const range = await instrument.setFrequencyRange(
+        isNum(cfg.startHz) ? cfg.startHz : current.startHz,
+        isNum(cfg.stopHz) ? cfg.stopHz : current.stopHz
+      );
+      effective.startHz = range.startHz;
+      effective.stopHz = range.stopHz;
+    } else {
+      effective.startHz = previous.startHz;
+      effective.stopHz = previous.stopHz;
+    }
+
+    // -- point count: stated directly, or as a spacing (pointCount wins)
+    const wantedPoints = isNum(cfg.pointCount)
+      ? cfg.pointCount
+      : isNum(cfg.stepHz) && cfg.stepHz > 0
+        ? (effective.stopHz - effective.startHz) / cfg.stepHz + 1
+        : (previous.pointCount ?? DEFAULT_POINT_COUNT);
+    effective.pointCount = await instrument.setPointCount(wantedPoints);
+    if (!(effective.pointCount >= 2)) {
+      throw new Error(`The analyzer reported an invalid sweep point count: ${effective.pointCount}`);
+    }
+
+    // -- RBW / VBW. The shell hands us its whole desired configuration, not
+    // a delta, so a missing value is "the analyzer's choice", reported under
+    // `resolved`; a manual value is echoed as the instrument snapped it.
+    const rbw = await instrument.setRbw(isNum(cfg.rbwHz) ? cfg.rbwHz : null);
+    if (rbw.auto) effective.resolved.rbwHz = rbw.rbwHz;
+    else effective.rbwHz = rbw.rbwHz;
+
+    const controls = cfg.controls ?? {};
+    const vbwInput = controls.vbwHz;
+    let wantedVbw = isNum(cfg.vbwHz) ? cfg.vbwHz : null;
+    if (vbwInput !== undefined) {
+      wantedVbw = vbwInput === 'auto' || vbwInput === null ? null : Number(vbwInput);
+      if (wantedVbw !== null && !Number.isFinite(wantedVbw)) wantedVbw = null;
+    }
+    const vbw = await instrument.setVbw(wantedVbw);
+    effective.resolved.vbwHz = vbw.vbwHz;
+    if (!vbw.auto) effective.vbwHz = vbw.vbwHz;
+    effective.controls.vbwHz = vbw.auto ? 'auto' : String(vbw.vbwHz);
+
+    // -- reference level. Until SoundBase asks for one, use -20 dBm: with the
+    // attenuator coupled to it, a high reference level raises the noise floor
+    // and hides weak carriers.
+    const wantedRef = isNum(controls.refLevelDbm) ? controls.refLevelDbm :
+      isNum(cfg.refLevelDbm) ? cfg.refLevelDbm : null;
+    const refLevel = wantedRef !== null
+      ? await instrument.setRefLevel(wantedRef)
+      : previous.refLevelDbm === undefined
+        ? await instrument.setRefLevel(DEFAULT_REF_LEVEL_DBM)
+        : await instrument.getRefLevel();
+    effective.refLevelDbm = refLevel;
+    effective.resolved.refLevelDbm = refLevel;
+    effective.controls.refLevelDbm = refLevel;
+
+    // -- controls
+    if (controls.detector !== undefined || previous.controls.detector === undefined) {
+      const want = String(controls.detector ?? 'POS').toUpperCase();
+      effective.controls.detector = await instrument.setDetector(
+        DETECTORS.includes(want) ? want : 'POS'
+      );
+    }
+
+    // preamp before attenuation: auto attenuation may re-couple when the
+    // preamp changes, so the attenuator is read back last. No explicit choice
+    // means on; 'off', false or 'false' mean off. Read back rather than trust
+    // what we last set.
+    const preampChoice = controls.preamp ?? previous.controls.preamp;
+    const preampWanted = !['off', false, 'false'].includes(preampChoice);
+    let preampOn = await instrument.getPreamp();
+    if (preampWanted !== preampOn) preampOn = await instrument.setPreamp(preampWanted);
+    effective.controls.preamp = preampOn ? 'on' : 'off';
+    this.preampRefused = preampWanted && !preampOn;
+
+    if (controls.attenuation !== undefined || previous.controls.attenuation === undefined) {
+      const want = controls.attenuation ?? 'auto';
+      const atten = await instrument.setAttenuation(
+        want === 'auto' || want === null ? 'auto' : Number(want)
+      );
+      effective.controls.attenuation = atten.auto ? 'auto' : String(atten.db);
+    }
+    effective.resolved.attenuationDb = (await instrument.getAttenuation()).db;
+
+    if (controls.sweepRule !== undefined || previous.controls.sweepRule === undefined) {
+      const want = SWEEP_RULES.includes(controls.sweepRule) ? controls.sweepRule : 'normal';
+      effective.controls.sweepRule = await instrument.setSweepRule(want);
+    }
+
+    // -- what this costs per sweep, so the host's stall watchdog can wait
+    this.sweepTimeMs = await instrument.getSweepTimeMs();
+    effective.resolved.sweepTimeMs = this.sweepTimeMs + SWEEP_OVERHEAD_MS;
+
+    // did the analyzer take every command? (the LabVIEW driver's Error Query)
+    const events = await instrument.readEventStatus();
+    if (events !== null && events & 0x30) {
+      console.log(
+        `[net:${this.host}] the analyzer flagged a setting it ${events & 0x20 ? 'did not understand' : 'could not apply'} (event status ${events}); the values above are what it reports`
+      );
+    }
+
+    // The analyzer keeps sweeping throughout. Start a fresh sweep and hold the
+    // next trace until it has had time to finish, so no trace mixes old and
+    // new settings.
+    if (this.sweeping) await instrument.restartSweep();
+    this.traceNotBefore = Date.now() + this.sweepTimeMs;
+
+    this.effective = effective;
+    this.#reportWarnings();
+    console.log(
+      `[net:${this.host}] applied ${(effective.startHz / 1e6).toFixed(3)}-${(effective.stopHz / 1e6).toFixed(3)} MHz ` +
+        `points=${effective.pointCount} ` +
+        `rbw=${effective.rbwHz ?? `auto(${effective.resolved.rbwHz})`} ` +
+        `vbw=${effective.vbwHz ?? `auto(${effective.resolved.vbwHz})`} ` +
+        `ref=${effective.refLevelDbm} dBm det=${effective.controls.detector} ` +
+        `atten=${effective.controls.attenuation}(${effective.resolved.attenuationDb} dB) ` +
+        `preamp=${effective.controls.preamp} rule=${effective.controls.sweepRule} ` +
+        `sweepTime=${this.sweepTimeMs} ms`
+    );
+    return publicConfig(effective);
+  }
+
+  #reportWarnings() {
+    const warnings = [];
+    if (this.preampRefused) {
+      warnings.push({
+        id: 'preamp-refused',
+        severity: 'warning',
+        message:
+          `The analyzer did not switch its preamp on at a reference level of ${this.effective?.refLevelDbm ?? '?'} dBm. ` +
+          'Try a lower reference level to get the preamp and its extra sensitivity back.',
+      });
+    }
+    if (this.sweepTimeMs > SLOW_SWEEP_WARNING_MS) {
+      warnings.push({
+        id: 'slow-sweep',
+        severity: 'warning',
+        message:
+          `One sweep takes ${(this.sweepTimeMs / 1000).toFixed(0)} s at this span and RBW. ` +
+          'Widen the RBW or narrow the span for a live view.',
+      });
+    }
+    this.onWarnings?.(warnings);
+  }
+
+  /**
+   * Set the analyzer sweeping continuously, then read the trace as it stands
+   * about once per sweep time. It sweeps on its own until stopSweep().
+   */
+  async startSweep(onTrace) {
+    if (this.sweeping) return;
+    await this.exclusive(async () => {
+      const instrument = this.#requireInstrument();
+      await instrument.setContinuous(true);
+      await instrument.restartSweep();
+      this.traceNotBefore = Date.now() + this.sweepTimeMs;
+    });
+    this.sweeping = true;
+    (async () => {
+      let lastReadAt = 0;
+      while (this.sweeping) {
+        const interval = Math.max(MIN_TRACE_INTERVAL_MS, this.sweepTimeMs);
+        const wait = Math.max(this.traceNotBefore, lastReadAt + interval) - Date.now();
+        if (wait > 0) {
+          // short naps, so a stop or a settings change is noticed promptly
+          await sleep(Math.min(wait, 100));
+          continue;
+        }
+        try {
+          const amplitudes = await this.exclusive(() => {
+            if (!this.sweeping || Date.now() < this.traceNotBefore) return null;
+            return this.#requireInstrument().readTrace();
+          });
+          lastReadAt = Date.now();
+          if (this.sweeping && amplitudes) {
+            this.#updateTraceGeometry(amplitudes.length);
+            onTrace(amplitudes);
+          }
+        } catch (err) {
+          if (!this.sweeping) return;
+          this.sweeping = false;
+          this.onFatal?.(
+            new Error(
+              `The analyzer at ${this.host} stopped answering while scanning: ${err.message}`
+            )
+          );
+          return;
+        }
+      }
+    })();
+  }
+
+  /** FFT sweeps may return a different number of points than the setting. */
+  #updateTraceGeometry(count) {
+    if (!this.effective || count === this.effective.pointCount) return;
+    if (typeof this.onEffectiveConfig !== 'function') {
+      throw new Error(`The analyzer returned ${count} trace points, but the host cannot accept updated sweep geometry`);
+    }
+    console.log(`[net:${this.host}] the analyzer returned ${count} trace points; updating sweep geometry`);
+    this.effective.pointCount = count;
+    this.onEffectiveConfig(publicConfig(this.effective));
+  }
+
+  /** SoundBase said stop: the analyzer stops sweeping too. */
+  async stopSweep() {
+    const wasSweeping = this.sweeping;
+    this.sweeping = false;
+    const instrument = this.instrument;
+    if (!wasSweeping || !instrument?.connected) return;
+    await this.exclusive(() => instrument.setContinuous(false)).catch((err) => {
+      console.log(`[net:${this.host}] could not stop the analyzer sweeping: ${err.message}`);
+    });
+  }
+
+  /** Release the instrument, sweeping again for whoever picks it up next. */
+  async close() {
+    this.sweeping = false;
+    const instrument = this.instrument;
+    this.instrument = null;
+    if (!instrument) return;
+    await this.exclusive(async () => {
+      if (instrument.connected) await instrument.setContinuous(true).catch(() => {});
+      await instrument.close();
+    });
+  }
+
+  #requireInstrument() {
+    if (!this.instrument) {
+      throw new Error(`the analyzer at ${this.host} is not open`);
+    }
+    return this.instrument;
+  }
+}
+
+function deviceProductMismatch(product, model) {
+  return Boolean(product && product !== productFor(model));
+}
+
+function publicConfig(effective) {
+  return {
+    ...effective,
+    controls: { ...effective.controls },
+    resolved: { ...effective.resolved },
+  };
+}
+
+/** "192.168.1.50, 10.0.0.7:5026" -> [{ host, port }] (port null = the standard ones) */
+function parseAddresses(raw) {
+  if (typeof raw !== 'string') return [];
+  return raw
+    .split(/[,\s]+/)
+    .map((entry) => entry.trim())
+    .filter(Boolean)
+    .map((entry) => {
+      const match = /^(.+?)(?::(\d+))?$/.exec(entry);
+      return { host: match[1], port: match[2] ? Number(match[2]) : null };
+    });
+}
+
+function deviceId(host, port) {
+  return port ? `net:${host}:${port}` : `net:${host}`;
+}
+
+function addressOf(device) {
+  const config = device?.config ?? {};
+  const connection = CONNECTIONS.includes(config.connection) ? config.connection : 'auto';
+  if (typeof config.host === 'string' && config.host.trim()) {
+    const port = Number(config.port);
+    return {
+      host: config.host.trim(),
+      port: Number.isInteger(port) && port > 0 ? port : null,
+      connection,
+    };
+  }
+  const match = /^net:(.+?)(?::(\d+))?$/.exec(device?.id ?? '');
+  if (match) {
+    return { host: match[1], port: match[2] ? Number(match[2]) : null, connection };
+  }
+  throw new Error(
+    `device ${device?.id} has no address: set "IP address" in its configuration`
+  );
+}

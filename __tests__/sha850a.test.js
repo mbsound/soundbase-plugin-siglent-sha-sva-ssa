@@ -1,0 +1,609 @@
+// Contract tests for the SHA850A adapter, driven through the real shell over
+// real HTTP, against the fake instrument in driver/fake-sha850a.js.
+//
+// These prove the plugin against the manual, not against a real analyzer.
+
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+import { HANDSHAKE_PREFIX } from '@soundbase/plugin-contract';
+import { startFakeSHA850A } from '../driver/fake-sha850a.js';
+import {
+  SHA850A,
+  RBW_HZ,
+  VBW_HZ,
+  parseTrace,
+  parseNumber,
+  snapToLadder,
+} from '../driver/sha850a.js';
+import { PRODUCT, PRODUCT_SHA851A, PRODUCT_SHA861A, PRODUCT_SHA862A, discoverDevices, createSpectrumAnalyzerAdapter } from '../adapter.js';
+
+const manifest = JSON.parse(
+  readFileSync(new URL('../soundbase-plugin.json', import.meta.url), 'utf8')
+);
+
+const instrument = await startFakeSHA850A();
+const HOST = '127.0.0.1';
+const DEVICE_ID = `net:${HOST}:${instrument.port}`;
+const DEVICE_PATH = `/devices/${encodeURIComponent(DEVICE_ID)}`;
+const START_HZ = 470_000_000;
+const STOP_HZ = 616_000_000;
+
+const handle = await (await import('../main.js')).default;
+
+const request = async (method, path, body) => {
+  const res = await fetch(`${handle.url}${path}`, {
+    method,
+    headers: body === undefined ? {} : { 'content-type': 'application/json' },
+    body: body === undefined ? undefined : JSON.stringify(body),
+  });
+  const text = await res.text();
+  return { status: res.status, body: text ? JSON.parse(text) : null };
+};
+
+const deviceRecord = async (id = DEVICE_ID) => {
+  const { body } = await request('GET', '/devices');
+  return body.devices.find((d) => d.id === id);
+};
+
+const addDevice = async () => {
+  const added = await request('POST', '/devices', {
+    id: DEVICE_ID,
+    product: PRODUCT,
+    config: { host: HOST, port: instrument.port, connection: 'socket' },
+  });
+  assert.ok([200, 201].includes(added.status), JSON.stringify(added));
+};
+
+const waitForStatus = async (status, timeoutMs) => {
+  const deadline = Date.now() + timeoutMs;
+  let device;
+  while (Date.now() < deadline) {
+    device = await deviceRecord();
+    if (device.status.status === status) break;
+    await new Promise((r) => setTimeout(r, 100));
+  }
+  return device;
+};
+
+test.after(async () => {
+  await handle.close();
+  await instrument.close();
+});
+
+test('the manifest is valid and the handshake reports a real port', () => {
+  assert.equal(handle.manifest.id, manifest.id);
+  assert.ok(handle.port > 0);
+  assert.equal(HANDSHAKE_PREFIX, 'SB_PLUGIN_READY ');
+});
+
+test('every product the adapter announces is declared in the manifest', () => {
+  const declared = manifest.products.map((p) => p.deviceTypeId);
+  for (const product of [PRODUCT, PRODUCT_SHA851A, PRODUCT_SHA861A, PRODUCT_SHA862A]) {
+    assert.ok(declared.includes(product), `${product} not in ${declared}`);
+    assert.ok(product.startsWith(`plugin:${manifest.id}/`));
+  }
+});
+
+test('SHA861A and SHA862A are discovered under their own products', async () => {
+  const units = await Promise.all([
+    startFakeSHA850A({ identity: 'Siglent,SHA861A,861,1.6R10', maxFrequencyHz: 3_600_000_000 }),
+    startFakeSHA850A({ identity: 'Siglent,SHA862A,862,1.6R10' }),
+  ]);
+  try {
+    const found = await discoverDevices({ addresses: units.map((u) => `${HOST}:${u.port}`).join(',') });
+    assert.deepEqual(found.map((u) => u.product), [PRODUCT_SHA861A, PRODUCT_SHA862A]);
+    assert.deepEqual(found.map((u) => u.id), units.map((u) => `net:${HOST}:${u.port}`));
+  } finally {
+    await Promise.all(units.map((u) => u.close()));
+  }
+});
+
+for (const [model, product, maximum, connection] of [
+  ['SHA861A', PRODUCT_SHA861A, 3_600_000_000, 'socket'],
+  ['SHA862A', PRODUCT_SHA862A, 7_500_000_000, 'vxi11'],
+]) {
+  test(`${model} opens, clamps its range, applies bandwidths, and sweeps over ${connection}`, async () => {
+    const fake = await startFakeSHA850A({ transport: connection, identity: `Siglent,${model},123,1.6R10`, maxFrequencyHz: maximum });
+    const adapter = createSpectrumAnalyzerAdapter({ product, config: { host: HOST, port: fake.port, connection } });
+    try {
+      const opened = await adapter.open();
+      assert.equal(opened.identity.model, model);
+      assert.equal(opened.capabilities.maxFrequencyHz, maximum);
+      const applied = await adapter.applyConfig({ startHz: maximum - 1_000_000, stopHz: maximum + 1_000_000, pointCount: 401, rbwHz: 100_000, vbwHz: 30_000 });
+      assert.equal(applied.stopHz, maximum);
+      assert.equal(applied.rbwHz, 100_000);
+      assert.equal(applied.vbwHz, 30_000);
+      const tracePromise = new Promise((resolve, reject) => {
+        const timer = setTimeout(() => reject(new Error('No sweep received')), 5_000);
+        adapter.onFatal = (err) => { clearTimeout(timer); reject(err); };
+        adapter.startSweep((values) => { clearTimeout(timer); resolve(values); }).catch(reject);
+      });
+      const values = await tracePromise;
+      assert.equal(values.length, applied.pointCount);
+      assert.ok(values.every(Number.isFinite));
+      await adapter.stopSweep();
+    } finally {
+      await adapter.close();
+      await fake.close();
+    }
+  });
+}
+
+test('SoundBase can add and sweep an SHA861A using its declared product', async () => {
+  const fake = await startFakeSHA850A({ identity: 'Siglent,SHA861A,861,1.6R10', maxFrequencyHz: 3_600_000_000 });
+  const id = `net:${HOST}:${fake.port}`;
+  const path = `/devices/${encodeURIComponent(id)}`;
+  try {
+    const added = await request('POST', '/devices', { id, product: PRODUCT_SHA861A, config: { host: HOST, port: fake.port, connection: 'socket' } });
+    assert.ok([200, 201].includes(added.status), JSON.stringify(added.body));
+    const configured = await request('POST', `${path}/configuration`, { startHz: START_HZ, stopHz: STOP_HZ, pointCount: 401, vbwHz: 30_000 });
+    assert.equal(configured.status, 200, JSON.stringify(configured.body));
+    assert.equal(configured.body.vbwHz, 30_000);
+    assert.equal((await deviceRecord(id)).capabilities.maxFrequencyHz, 3_600_000_000);
+    assert.equal((await request('POST', `${path}/sweep/start`)).status, 200);
+    const trace = await request('GET', `${path}/trace`);
+    assert.equal(trace.status, 200, JSON.stringify(trace.body));
+    assert.equal(trace.body.amplitudesDbm.length, 401);
+    assert.equal((await request('POST', `${path}/sweep/stop`)).status, 200);
+  } finally {
+    await request('DELETE', path);
+    await fake.close();
+  }
+});
+
+test('the driver snaps RBW and VBW to the 1-3-10 ladder on a log scale', () => {
+  assert.equal(snapToLadder(12_345), 10_000);
+  assert.equal(snapToLadder(60_000), 100_000);
+  assert.equal(snapToLadder(0.1, RBW_HZ), 1);
+  assert.equal(snapToLadder(1e9, VBW_HZ), 10_000_000);
+});
+
+test('the driver reads numbers however the instrument writes them', () => {
+  assert.equal(parseNumber('616000000'), 616_000_000);
+  assert.equal(parseNumber('1.000000E+06'), 1_000_000);
+  assert.equal(parseNumber('1 MHz'), 1_000_000);
+  assert.equal(parseNumber('5 ms'), 0.005);
+  assert.equal(parseNumber('-20.00'), -20);
+  assert.ok(Number.isNaN(parseNumber('ON')));
+});
+
+test('the driver reads an ASCII trace with a trailing comma or a block header', () => {
+  assert.deepEqual(parseTrace('-7.5e+01,-80.25, -90\n'), [-75, -80.25, -90]);
+  assert.deepEqual(parseTrace('-75,-80,'), [-75, -80]);
+  assert.deepEqual(parseTrace('#17-75,-80'), [-75, -80]);
+  assert.throws(() => parseTrace(''), /could not be read/);
+  assert.throws(() => parseTrace('-75,oops'), /could not be read/);
+});
+
+test('discovery probes the configured addresses and names a stable device', async () => {
+  const devices = await discoverDevices({ addresses: `${HOST}:${instrument.port}` });
+  assert.equal(devices.length, 1);
+  assert.equal(devices[0].id, DEVICE_ID);
+  assert.equal(devices[0].product, PRODUCT);
+  assert.match(devices[0].name, /SHA852A/);
+  assert.equal(devices[0].transport.kind, 'socket');
+  assert.deepEqual(await discoverDevices({ addresses: '127.0.0.1:1' }), []);
+  assert.deepEqual(await discoverDevices({}), []);
+});
+
+test('an SHA851A is offered as its own product, and other makes are not offered', async () => {
+  const smaller = await startFakeSHA850A({
+    identity: 'Siglent Technologies,SHA851A,SHA8B0000000000,1.2.3.4',
+  });
+  const other = await startFakeSHA850A({ identity: 'Rigol Technologies,DSA815,1,1.0' });
+  try {
+    const found = await discoverDevices({ addresses: `${HOST}:${smaller.port}` });
+    assert.equal(found[0]?.product, PRODUCT_SHA851A);
+    assert.deepEqual(await discoverDevices({ addresses: `${HOST}:${other.port}` }), []);
+  } finally {
+    await smaller.close();
+    await other.close();
+  }
+});
+
+test('discovery does not classify unknown SHA85 models as an SHA852A', async () => {
+  const other = await startFakeSHA850A({ identity: 'Siglent,SHA853A,123,1.8R10' });
+  try {
+    assert.deepEqual(await discoverDevices({ addresses: `${HOST}:${other.port}` }), []);
+  } finally {
+    await other.close();
+  }
+});
+
+test('an invalid point-count readback does not produce invented trace geometry', async () => {
+  const fake = await startFakeSHA850A();
+  const adapter = createSpectrumAnalyzerAdapter({ config: { host: HOST, port: fake.port, connection: 'socket' } });
+  try {
+    await adapter.open();
+    fake.state.pointCountReadback = 1;
+    await assert.rejects(adapter.applyConfig({ startHz: START_HZ, stopHz: STOP_HZ }), /invalid sweep point count: 1/);
+  } finally {
+    await adapter.close();
+    await fake.close();
+  }
+});
+
+test('opening rejects a selected product that does not match the connected model', async () => {
+  const fake = await startFakeSHA850A({ identity: 'Siglent,SHA851A,123,1.8R10' });
+  const adapter = createSpectrumAnalyzerAdapter({ product: PRODUCT, config: { host: HOST, port: fake.port, connection: 'socket' } });
+  try {
+    await assert.rejects(adapter.open(), /SHA851A.*selected product/);
+  } finally {
+    await adapter.close();
+    await fake.close();
+  }
+});
+
+test('an SHA861A cannot be opened as an SHA862A', async () => {
+  const fake = await startFakeSHA850A({ identity: 'Siglent,SHA861A,123,1.6R10', maxFrequencyHz: 3_600_000_000 });
+  const adapter = createSpectrumAnalyzerAdapter({ product: PRODUCT_SHA862A, config: { host: HOST, port: fake.port, connection: 'socket' } });
+  try {
+    await assert.rejects(adapter.open(), /SHA861A.*selected product/);
+  } finally {
+    await adapter.close();
+    await fake.close();
+  }
+});
+
+test('the same instrument is reached over VXI-11, and automatic tries it first', async () => {
+  const vxi = await startFakeSHA850A({ transport: 'vxi11' });
+  try {
+    const direct = new SHA850A({ host: HOST, port: vxi.port, connection: 'vxi11' });
+    await direct.connect();
+    assert.equal(direct.transport, 'vxi11');
+    assert.equal(direct.identity.model, 'SHA852A');
+    await direct.prepare();
+    await direct.setContinuous(false);
+    assert.equal(vxi.state.continuous, false);
+    await direct.setContinuous(true);
+    assert.equal(vxi.state.continuous, true);
+    const range = await direct.setFrequencyRange(START_HZ, STOP_HZ);
+    assert.deepEqual(range, { startHz: START_HZ, stopHz: STOP_HZ });
+    assert.equal(await direct.setPointCount(401), 401);
+    assert.equal((await direct.readTrace()).length, 401);
+    await direct.close();
+
+    const auto = new SHA850A({
+      host: HOST,
+      port: vxi.port,
+      connection: 'auto',
+      connectTimeoutMs: 500,
+      ioTimeoutMs: 500,
+    });
+    await auto.connect();
+    assert.equal(auto.transport, 'vxi11');
+    await auto.close();
+
+    // a socket-only instrument never answers the RPC, so auto moves on
+    const fallback = new SHA850A({
+      host: HOST,
+      port: instrument.port,
+      connection: 'auto',
+      connectTimeoutMs: 300,
+      ioTimeoutMs: 300,
+    });
+    await fallback.connect();
+    assert.equal(fallback.transport, 'socket');
+    await fallback.close();
+  } finally {
+    await vxi.close();
+  }
+});
+
+test('opening prepares the instrument and reports capabilities from it', async () => {
+  instrument.state.mode = 'VNA'; // left in another mode by the last user
+  await addDevice();
+  const configured = await request('POST', `${DEVICE_PATH}/configuration`, {
+    startHz: START_HZ,
+    stopHz: STOP_HZ,
+    pointCount: 1001,
+    rbwHz: 100_000,
+  });
+  assert.equal(configured.status, 200, JSON.stringify(configured.body));
+
+  const device = await deviceRecord();
+  assert.equal(device.status.status, 'ok');
+  const caps = device.capabilities;
+  assert.equal(caps.minFrequencyHz, 9_000);
+  assert.equal(caps.maxFrequencyHz, 7_500_000_000);
+  assert.deepEqual(caps.rbwHz, RBW_HZ);
+  assert.deepEqual(caps.vbwHz, VBW_HZ);
+  assert.equal(caps.minRefLevelDbm, -170);
+  assert.equal(caps.maxRefLevelDbm, 23);
+  assert.notEqual(caps.autoPointCount, true);
+  assert.deepEqual(
+    caps.controls.map((c) => c.id),
+    ['detector', 'attenuation', 'preamp', 'sweepRule', 'vbwHz', 'refLevelDbm']
+  );
+  // spectrum analyzer mode, single sweep, ASCII dBm traces in clear-write
+  assert.equal(instrument.state.mode, 'SA');
+  // opening does not start or stop anything: that is start and stop's job
+  assert.ok(!instrument.state.commandLog.some((c) => /INIT:CONT/i.test(c)));
+  // :TRAC1:MODE (LabVIEW driver) is unknown to this fake, :TRAC1:TYPE (manual)
+  // is not; either way clear-write is set and no error is left behind
+  assert.equal(instrument.state.traceType, 'WRIT');
+  assert.equal(instrument.state.esr, 0);
+  assert.equal(instrument.state.mode, 'SA');
+  assert.equal(instrument.state.format, 'ASC');
+  assert.equal(instrument.state.unit, 'DBM');
+  assert.equal(instrument.state.traceType, 'WRIT');
+  assert.equal(instrument.state.sweepTimeAuto, true);
+  // the preamp is on by default and the reference level is -20 dBm
+  assert.equal(instrument.state.preamp, true);
+  assert.equal(configured.body.controls.preamp, 'on');
+  assert.equal(configured.body.resolved.refLevelDbm, -20);
+});
+
+test('the echo reports the point count and sweep time the instrument settled on', async () => {
+  const { body } = await request('POST', `${DEVICE_PATH}/configuration`, {
+    startHz: START_HZ,
+    stopHz: STOP_HZ,
+    pointCount: 1001,
+    rbwHz: 100_000,
+  });
+  assert.equal(body.startHz, START_HZ);
+  assert.equal(body.stopHz, STOP_HZ);
+  assert.equal(body.pointCount, 1001);
+  assert.equal(instrument.state.points, 1001);
+  assert.equal(body.rbwHz, 100_000);
+  assert.ok(body.resolved.sweepTimeMs > 0);
+  assert.equal(body.vbwHz, undefined);
+  assert.equal(typeof body.resolved.vbwHz, 'number');
+});
+
+test('out-of-range configuration is clamped, not rejected', async () => {
+  const { status, body } = await request('POST', `${DEVICE_PATH}/configuration`, {
+    startHz: 0,
+    stopHz: 9_000_000_000,
+    pointCount: 99_999,
+    rbwHz: 12_345,
+    vbwHz: 50_000_000,
+    refLevelDbm: 99,
+  });
+  assert.equal(status, 200);
+  assert.equal(body.startHz, 9_000);
+  assert.equal(body.stopHz, 7_500_000_000);
+  assert.equal(body.pointCount, 10_001);
+  assert.equal(body.rbwHz, 10_000);
+  assert.equal(body.vbwHz, 10_000_000);
+  assert.equal(body.refLevelDbm, 23);
+  assert.equal(body.resolved.vbwHz, 10_000_000);
+  assert.equal(body.resolved.refLevelDbm, 23);
+
+  const small = await request('POST', `${DEVICE_PATH}/configuration`, {
+    startHz: START_HZ,
+    stopHz: STOP_HZ,
+    pointCount: 5,
+    refLevelDbm: -20,
+  });
+  assert.equal(small.body.pointCount, 201);
+});
+
+test('VBW can return to auto and step sizes can request more than 2000 points', async () => {
+  const manual = await request('POST', `${DEVICE_PATH}/configuration`, {
+    startHz: 470_000_000,
+    stopHz: 475_000_000,
+    stepHz: 1_000,
+    vbwHz: 100_000,
+  });
+  assert.equal(manual.status, 200, JSON.stringify(manual.body));
+  assert.equal(manual.body.pointCount, 5001);
+  assert.equal(instrument.state.points, 5001);
+  assert.equal(manual.body.vbwHz, 100_000);
+  assert.equal(instrument.state.vbwAuto, false);
+
+  const automatic = await request('POST', `${DEVICE_PATH}/configuration`, { vbwHz: null });
+  assert.equal(automatic.status, 200, JSON.stringify(automatic.body));
+  assert.equal(automatic.body.vbwHz, undefined);
+  assert.equal(instrument.state.vbwAuto, true);
+  assert.equal(automatic.body.resolved.vbwHz, instrument.state.vbwHz);
+});
+
+test('omitting RBW means auto, reported under resolved', async () => {
+  const { body } = await request('POST', `${DEVICE_PATH}/configuration`, {
+    startHz: START_HZ,
+    stopHz: STOP_HZ,
+    rbwHz: null,
+  });
+  assert.equal(body.rbwHz, undefined);
+  assert.ok(RBW_HZ.includes(body.resolved.rbwHz));
+  assert.equal(instrument.state.rbwAuto, true);
+});
+
+test('controls are merged by id and echoed as the instrument settled on them', async () => {
+  const first = await request('POST', `${DEVICE_PATH}/configuration`, {
+    controls: { detector: 'NORM', sweepRule: 'accuracy' },
+  });
+  assert.equal(first.body.controls.detector, 'NORM');
+  assert.equal(instrument.state.detector, 'NORMAL');
+  assert.equal(first.body.controls.sweepRule, 'accuracy');
+  assert.equal(first.body.controls.attenuation, 'auto');
+
+  const second = await request('POST', `${DEVICE_PATH}/configuration`, {
+    controls: { attenuation: '20', preamp: 'off' },
+  });
+  assert.equal(second.body.controls.attenuation, '20');
+  assert.equal(second.body.controls.preamp, 'off');
+  assert.equal(second.body.controls.detector, 'NORM', 'untouched control survived');
+  assert.equal(instrument.state.attenDb, 20);
+  assert.equal(instrument.state.preamp, false);
+
+  // an unsupported detector falls back to positive peak; 77 dB clamps to 50
+  const third = await request('POST', `${DEVICE_PATH}/configuration`, {
+    controls: { detector: 'QPE', attenuation: '77', preamp: 'on', sweepRule: 'normal' },
+  });
+  assert.equal(third.body.controls.detector, 'POS');
+  assert.equal(third.body.controls.attenuation, '50');
+  assert.equal(third.body.controls.preamp, 'on');
+  assert.equal(third.body.controls.sweepRule, 'normal');
+});
+
+test('VBW and reference-level controls apply, clamp, and remain consistent with standard settings', async () => {
+  const selected = await request('POST', `${DEVICE_PATH}/configuration`, {
+    controls: { vbwHz: '30000', refLevelDbm: -35 },
+  });
+  assert.equal(selected.status, 200, JSON.stringify(selected.body));
+  assert.equal(selected.body.controls.vbwHz, '30000');
+  assert.equal(selected.body.controls.refLevelDbm, -35);
+  assert.equal(instrument.state.vbwHz, 30_000);
+  assert.equal(instrument.state.vbwAuto, false);
+  assert.equal(instrument.state.refLevelDbm, -35);
+
+  const standard = await request('POST', `${DEVICE_PATH}/configuration`, { vbwHz: 100_000, refLevelDbm: 99 });
+  assert.equal(standard.body.controls.vbwHz, '100000');
+  assert.equal(standard.body.controls.refLevelDbm, 23);
+  assert.equal(instrument.state.vbwHz, 100_000);
+  assert.equal(instrument.state.refLevelDbm, 23);
+
+  const automatic = await request('POST', `${DEVICE_PATH}/configuration`, { controls: { vbwHz: 'auto' } });
+  assert.equal(automatic.body.controls.vbwHz, 'auto');
+  assert.equal(instrument.state.vbwAuto, true);
+  assert.equal(instrument.state.refLevelDbm, 23);
+});
+
+test('sweeping produces traces whose geometry matches the effective config', async (t) => {
+  const applied = await request('POST', `${DEVICE_PATH}/configuration`, {
+    startHz: START_HZ,
+    stopHz: STOP_HZ,
+    pointCount: 801,
+    rbwHz: 100_000,
+    controls: { attenuation: 'auto' },
+  });
+  const readsBefore = instrument.state.traceReads;
+  const started = await request('POST', `${DEVICE_PATH}/sweep/start`);
+  assert.equal(started.status, 200);
+  t.after(() => request('POST', `${DEVICE_PATH}/sweep/stop`));
+
+  const trace = await request('GET', `${DEVICE_PATH}/trace`);
+  assert.equal(trace.status, 200, JSON.stringify(trace.body));
+  assert.equal(trace.body.pointCount, 801);
+  assert.equal(trace.body.amplitudesDbm.length, 801);
+  assert.equal(trace.body.startHz, applied.body.startHz);
+  assert.equal(trace.body.stopHz, applied.body.stopHz);
+  assert.ok(instrument.state.traceReads > readsBefore);
+  assert.equal(instrument.state.continuous, true);
+
+  const amps = trace.body.amplitudesDbm;
+  assert.ok(amps[400] > -50, 'carrier in the middle bin');
+  assert.ok(amps[10] < -90 && amps[10] > -110, `floor read ${amps[10]}`);
+
+  const next = await request('GET', `${DEVICE_PATH}/trace`);
+  assert.ok(next.body.sweepId > trace.body.sweepId);
+
+  // stop means stop: the analyzer itself stops sweeping, and is not read again
+  const stopped = await request('POST', `${DEVICE_PATH}/sweep/stop`);
+  assert.equal(stopped.status, 200, JSON.stringify(stopped.body));
+  assert.equal(instrument.state.continuous, false);
+  const readsAtStop = instrument.state.traceReads;
+  await new Promise((r) => setTimeout(r, 200));
+  assert.equal(instrument.state.traceReads, readsAtStop);
+});
+
+test('a shorter FFT trace updates the configuration and keeps its original samples', async (t) => {
+  instrument.state.tracePoints = 401;
+  t.after(() => {
+    instrument.state.tracePoints = null;
+  });
+  await request('POST', `${DEVICE_PATH}/configuration`, { pointCount: 801 });
+  await request('POST', `${DEVICE_PATH}/sweep/start`);
+  t.after(() => request('POST', `${DEVICE_PATH}/sweep/stop`));
+  // Skip any sweep that was already in flight with the old geometry.
+  let trace;
+  for (let i = 0; i < 3; i++) {
+    trace = await request('GET', `${DEVICE_PATH}/trace`);
+    if (trace.body.pointCount === 401) break;
+  }
+  assert.equal(trace.status, 200, JSON.stringify(trace.body));
+  assert.equal(trace.body.pointCount, 401);
+  assert.equal(trace.body.amplitudesDbm.length, 401);
+  assert.ok(trace.body.amplitudesDbm[200] > -50, 'the carrier is still mid-span');
+  const config = await request('GET', `${DEVICE_PATH}/configuration`);
+  assert.equal(config.body.pointCount, 401);
+  instrument.state.tracePoints = null;
+  for (let i = 0; i < 4 && trace.body.pointCount !== 801; i++) {
+    trace = await request('GET', `${DEVICE_PATH}/trace`);
+  }
+  assert.equal(trace.body.pointCount, 801);
+  assert.equal((await request('GET', `${DEVICE_PATH}/configuration`)).body.pointCount, 801);
+});
+
+test('after a settings change the sweep is restarted and no stale trace is read', async (t) => {
+  await request('POST', `${DEVICE_PATH}/sweep/stop`);
+  instrument.state.sweepDelayMs = 300; // one sweep now takes 300 ms
+  t.after(() => {
+    instrument.state.sweepDelayMs = 20;
+  });
+  await request('POST', `${DEVICE_PATH}/sweep/start`);
+  t.after(() => request('POST', `${DEVICE_PATH}/sweep/stop`));
+  instrument.state.staleReads = 0;
+  const restartsBefore = instrument.state.restartCount;
+  const applied = await request('POST', `${DEVICE_PATH}/configuration`, { pointCount: 601 });
+  assert.equal(applied.status, 200, JSON.stringify(applied.body));
+  assert.ok(applied.body.resolved.sweepTimeMs >= 300);
+  const appliedAt = Date.now();
+  let trace;
+  do {
+    trace = await request('GET', `${DEVICE_PATH}/trace`);
+  } while (trace.body.amplitudesDbm?.length !== 601 && Date.now() - appliedAt < 5_000);
+  assert.equal(trace.body.amplitudesDbm.length, 601);
+  assert.equal(instrument.state.restartCount, restartsBefore + 1);
+  assert.equal(instrument.state.staleReads, 0);
+  assert.equal(instrument.state.continuous, true);
+});
+
+test('a command the analyzer rejects is seen through the event register', async () => {
+  const direct = new SHA850A({ host: HOST, port: instrument.port, connection: 'socket' });
+  try {
+    await direct.connect();
+    assert.equal(await direct.readEventStatus(), 0);
+    instrument.state.esr = 0x20;
+    assert.equal(await direct.readEventStatus(), 0x20);
+    assert.equal(await direct.readEventStatus(), 0, 'reading clears it');
+  } finally {
+    await direct.close();
+  }
+});
+
+test('a dead transport fails the device and the next operation reopens it', async (t) => {
+  instrument.state.sweepDelayMs = 20;
+  const reopened = await request('POST', `${DEVICE_PATH}/configuration`, {
+    startHz: START_HZ,
+    stopHz: STOP_HZ,
+    rbwHz: 100_000,
+  });
+  assert.equal(reopened.status, 200, JSON.stringify(reopened.body));
+  assert.equal((await deviceRecord()).status.status, 'ok');
+
+  await request('POST', `${DEVICE_PATH}/sweep/start`);
+  t.after(() => request('POST', `${DEVICE_PATH}/sweep/stop`));
+  await request('GET', `${DEVICE_PATH}/trace`);
+  instrument.dropConnections();
+
+  const device = await waitForStatus('failed', 5_000);
+  assert.equal(device.status.status, 'failed', JSON.stringify(device.status));
+  assert.match(device.status.message ?? '', /connection|answering/i);
+});
+
+test('removing the device hands the analyzer back sweeping', async () => {
+  const again = await request('POST', `${DEVICE_PATH}/configuration`, {
+    startHz: START_HZ,
+    stopHz: STOP_HZ,
+  });
+  assert.equal(again.status, 200, JSON.stringify(again.body));
+  assert.equal(again.body.controls.refLevelDbm, 23);
+  assert.equal(instrument.state.refLevelDbm, 23);
+  await request('POST', `${DEVICE_PATH}/sweep/start`);
+  await request('GET', `${DEVICE_PATH}/trace`);
+  await request('POST', `${DEVICE_PATH}/sweep/stop`);
+  assert.equal(instrument.state.continuous, false);
+  const removed = await request('DELETE', DEVICE_PATH);
+  assert.ok([200, 204].includes(removed.status), JSON.stringify(removed));
+  const deadline = Date.now() + 2_000;
+  while (!instrument.state.continuous && Date.now() < deadline) {
+    await new Promise((r) => setTimeout(r, 50));
+  }
+  assert.equal(instrument.state.continuous, true);
+  // *OPC? froze remote control on firmware before 1.8R4; it is never sent
+  assert.equal(instrument.state.opcQueries, 0);
+});

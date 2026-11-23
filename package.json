@@ -1,0 +1,32 @@
+{
+  "name": "soundbase-plugin-siglent-sha850a",
+  "version": "0.1.0",
+  "description": "SoundBase plugin for Siglent SHA851A, SHA852A, SHA861A and SHA862A handheld analyzers over LAN (SCPI socket or VXI-11).",
+  "license": "MIT",
+  "type": "module",
+  "main": "main.js",
+  "engines": {
+    "node": ">=20"
+  },
+  "scripts": {
+    "start": "node main.js",
+    "test": "node --test __tests__/*.test.js",
+    "doctor": "node scripts/doctor.mjs",
+    "manifest": "node scripts/validate-manifest.mjs",
+    "smoke": "node scripts/smoke.mjs",
+    "rename": "node scripts/rename.mjs",
+    "bump": "node scripts/bump-version.mjs",
+    "pack:release": "node scripts/pack-release.mjs"
+  },
+  "dependencies": {
+    "@soundbase/plugin-contract": "^0.13.0",
+    "@soundbase/plugin-shell": "file:vendor/soundbase-plugin-shell"
+  },
+  "soundbase": {
+    "template": {
+      "name": "soundbase-plugin-template",
+      "version": "1.0.18"
+    },
+    "generatedFrom": "f8cfc075d0401500159799b7a9acacc056a82713"
+  }
+}
