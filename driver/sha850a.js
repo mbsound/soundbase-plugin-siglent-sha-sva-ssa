@@ -1,5 +1,7 @@
-// The Siglent SHA850A and SHA860A handheld analyzers and the SVA1000X bench
-// analyzers, in spectrum analyzer mode, over the LAN port.
+// Siglent spectrum analyzers in spectrum analyzer mode, over the LAN port:
+// the SHA850A and SHA860A handhelds, the SSA5000A, and the SSA3000X,
+// SSA3000X Plus, SSA3000X-R and SVA1000X bench analyzers. The models, and what
+// differs between them, are in MODELS and FAMILIES below.
 //
 // This file knows the instrument's SCPI dialect; it knows nothing about
 // SoundBase. adapter.js translates between the two.
@@ -55,28 +57,28 @@
 //   - The guide's example identity is "Siglent,SVA1015,...", without the X,
 //     so both spellings are accepted.
 //   UNVERIFIED on a real SVA, like everything else here.
+//
+// SSA3000X (SSA3021X, SSA3032X), SSA3000X Plus (SSA3015X/3021X/3032X/3075X
+// Plus) and SSA3000X-R (SSA3032X-R, SSA3050X-R, SSA3075X-R): the same bench
+// platform as the SVA1000X. Plus and -R share the SVA's programming guide;
+// the SSA3000X has its own (PG0703X-E03D), which agrees on every command
+// used here. That guide lists the SSA3000X attenuator as 0-50 dB and its RBW
+// from 10 Hz, the datasheet 0-51 dB and from 1 Hz; the wider figures are
+// used and the analyzer's readback decides.
+//
+// SSA5000A (SSA5083A, SSA5085A): the handheld platform's command set, from
+// its user manual (EN02A): settable 201-10001 points, :TRAC:TYPE,
+// :INST:MEAS SA, attenuator "even gears only", reference level -170 to
+// +23 dBm. Its spectrum mode is named GPSA. Not in the LabVIEW driver's
+// tested list beyond the family name. The SSA5083A can be licensed up to
+// 26.5 GHz; it is still treated as 13.6 GHz here.
+//
+// UNVERIFIED: what the Plus and -R models put in *IDN? (see modelKey).
 
 import { Vxi11Client } from './vxi11.js';
 import { ScpiSocketClient, DEFAULT_SCPI_PORT } from './scpi-socket.js';
 
-export const MODEL_PATTERN = /^(SHA8[56][12]A|SVA10(15|32|75)X?)$/i;
 export const MIN_FREQUENCY_HZ = 9_000;
-/** Rated frequency range of each supported model. */
-export const MAX_FREQUENCY_HZ = {
-  SHA851A: 3_600_000_000,
-  SHA852A: 7_500_000_000,
-  SHA861A: 3_600_000_000,
-  SHA862A: 7_500_000_000,
-  SVA1015X: 1_500_000_000,
-  SVA1032X: 3_200_000_000,
-  SVA1075X: 7_500_000_000,
-};
-
-/** "sva1015" and "SVA1015X" are the same model; the name used everywhere is the latter. */
-export function normalizeModel(model) {
-  const name = String(model ?? '').trim().toUpperCase();
-  return /^SVA10(15|32|75)$/.test(name) ? `${name}X` : name;
-}
 export const DEFAULT_MAX_FREQUENCY_HZ = 7_500_000_000;
 export const MIN_SPAN_HZ = 100;
 export const MIN_POINT_COUNT = 201;
@@ -90,36 +92,131 @@ export const MAX_ATTENUATION_DB = 50;
 export const ATTENUATION_STEP_DB = 2;
 export const DETECTORS = ['POS', 'NEG', 'SAMP', 'AVER', 'NORM'];
 
-/** What differs between the handheld SHA units and the bench SVA1000X. */
-const SHA_PROFILE = Object.freeze({
-  family: 'SHA',
+// Two platforms sit behind the one LabVIEW driver, and they differ in the same
+// handful of places. Each family below is one or the other with small changes.
+//
+// "Handheld platform": SHA850A, SHA860A, SSA5000A. Settable sweep points,
+// bandwidths to 10 MHz, :INST:MEAS SA, :TRAC:TYPE (manuals) or :TRAC:MODE
+// (LabVIEW driver).
+const HANDHELD = Object.freeze({
   fixedPointCount: null,
-  rbwHz: RBW_HZ,
-  vbwHz: VBW_HZ,
+  maxBandwidthHz: 1e7,
   minRefLevelDbm: MIN_REF_LEVEL_DBM,
   maxRefLevelDbm: MAX_REF_LEVEL_DBM,
   maxAttenuationDb: MAX_ATTENUATION_DB,
   attenuationStepDb: ATTENUATION_STEP_DB,
+  /** what :INST is set to for spectrum analysis, and what :INST? may read back */
+  mode: 'SA',
+  modeReplies: ['SA'],
   /** what :INST:MEAS is set to for a plain swept spectrum */
   plainMeasurement: 'SA',
   /** the manual says :TRAC:TYPE, the LabVIEW driver :TRAC:MODE: send both */
   traceTypeCommands: [':TRAC1:MODE WRIT', ':TRAC1:TYPE WRIT'],
 });
-const SVA_PROFILE = Object.freeze({
-  family: 'SVA',
+// "Bench platform": SSA3000X, SSA3000X Plus, SSA3000X-R, SVA1000X. 751 sweep
+// points and no :SWE:POIN in spectrum mode, bandwidths to 1 MHz (3 MHz on some
+// models), 1 dB attenuator steps, :INST:MEAS OFF, :TRAC:MODE only.
+// (Programming guides PG0703X-E03D and PG0703P_E02B.)
+const BENCH = Object.freeze({
   fixedPointCount: 751,
-  rbwHz: RBW_HZ.filter((hz) => hz <= 1e6),
-  vbwHz: VBW_HZ.filter((hz) => hz <= 1e6),
+  maxBandwidthHz: 1e6,
   minRefLevelDbm: -100,
   maxRefLevelDbm: 30,
   maxAttenuationDb: 51,
   attenuationStepDb: 1,
+  mode: 'SA',
+  modeReplies: ['SA'],
   plainMeasurement: 'OFF',
   traceTypeCommands: [':TRAC1:MODE WRIT'],
 });
 
+/** family id -> { name, kind (shown in the README), platform differences } */
+const FAMILIES = {
+  sha850a: { name: 'SHA850A', ...HANDHELD },
+  sha860a: { name: 'SHA860A', ...HANDHELD },
+  // the SSA5000A manual (EN02A) names its spectrum mode GPSA, not SA
+  ssa5000a: { name: 'SSA5000A', ...HANDHELD, mode: 'GPSA', modeReplies: ['GPSA', 'SA'] },
+  ssa3000x: { name: 'SSA3000X', ...BENCH },
+  'ssa3000x-plus': { name: 'SSA3000X Plus', ...BENCH },
+  'ssa3000x-r': { name: 'SSA3000X-R', ...BENCH },
+  sva1000x: { name: 'SVA1000X', ...BENCH },
+};
+
+/**
+ * Every supported model, keyed by its identity with spaces, hyphens and
+ * underscores removed and "PLUS" shortened to "P" (see modelKey). `name` is
+ * the model as Siglent prints it and as it is shown to the user; `slug` is the
+ * model's id in the manifest. Frequency ranges are the datasheets'.
+ */
+export const MODELS = Object.freeze({
+  SHA851A: { name: 'SHA851A', slug: 'sha851a', family: 'sha850a', maxHz: 3.6e9 },
+  SHA852A: { name: 'SHA852A', slug: 'sha852a', family: 'sha850a', maxHz: 7.5e9 },
+  SHA861A: { name: 'SHA861A', slug: 'sha861a', family: 'sha860a', maxHz: 3.6e9 },
+  SHA862A: { name: 'SHA862A', slug: 'sha862a', family: 'sha860a', maxHz: 7.5e9 },
+  SVA1015X: { name: 'SVA1015X', slug: 'sva1015x', family: 'sva1000x', maxHz: 1.5e9 },
+  SVA1032X: { name: 'SVA1032X', slug: 'sva1032x', family: 'sva1000x', maxHz: 3.2e9 },
+  SVA1075X: { name: 'SVA1075X', slug: 'sva1075x', family: 'sva1000x', maxHz: 7.5e9 },
+  SSA3021X: { name: 'SSA3021X', slug: 'ssa3021x', family: 'ssa3000x', maxHz: 2.1e9 },
+  SSA3032X: { name: 'SSA3032X', slug: 'ssa3032x', family: 'ssa3000x', maxHz: 3.2e9 },
+  SSA3015XP: { name: 'SSA3015X Plus', slug: 'ssa3015x-plus', family: 'ssa3000x-plus', maxHz: 1.5e9 },
+  SSA3021XP: { name: 'SSA3021X Plus', slug: 'ssa3021x-plus', family: 'ssa3000x-plus', maxHz: 2.1e9 },
+  SSA3032XP: { name: 'SSA3032X Plus', slug: 'ssa3032x-plus', family: 'ssa3000x-plus', maxHz: 3.2e9 },
+  // the Plus datasheet (DS0703P_E04H) gives the 7.5 GHz model RBW to 3 MHz
+  SSA3075XP: { name: 'SSA3075X Plus', slug: 'ssa3075x-plus', family: 'ssa3000x-plus', maxHz: 7.5e9, maxBandwidthHz: 3e6 },
+  // Siglent lists the X-R series as RBW 1 Hz to 3 MHz
+  SSA3032XR: { name: 'SSA3032X-R', slug: 'ssa3032x-r', family: 'ssa3000x-r', maxHz: 3.2e9, maxBandwidthHz: 3e6 },
+  SSA3050XR: { name: 'SSA3050X-R', slug: 'ssa3050x-r', family: 'ssa3000x-r', maxHz: 5.0e9, maxBandwidthHz: 3e6 },
+  SSA3075XR: { name: 'SSA3075X-R', slug: 'ssa3075x-r', family: 'ssa3000x-r', maxHz: 7.5e9, maxBandwidthHz: 3e6 },
+  SSA5083A: { name: 'SSA5083A', slug: 'ssa5083a', family: 'ssa5000a', maxHz: 13.6e9 },
+  SSA5085A: { name: 'SSA5085A', slug: 'ssa5085a', family: 'ssa5000a', maxHz: 26.5e9 },
+});
+
+/**
+ * An identity's model reduced to a MODELS key. Nobody has seen what the Plus
+ * and -R units actually report, so "SSA3032X Plus", "SSA3032X-Plus",
+ * "SSA3032XP" and "SSA3032X_PLUS" all land on SSA3032XP; and the programming
+ * guides' example identities drop the X ("SVA1015", "SSA3032"), so a bare
+ * four-digit SVA10xx or SSA30xx gets it back.
+ */
+export function modelKey(model) {
+  let key = String(model ?? '').toUpperCase().replace(/[\s_-]+/g, '').replace(/PLUS$/, 'P');
+  if (/^(SVA10|SSA30)\d\d$/.test(key)) key += 'X';
+  return key;
+}
+
+/** The MODELS entry for an identity's model, or undefined if it is not one of ours. */
+export function modelInfo(model) {
+  const info = MODELS[modelKey(model)];
+  return info ? { ...info, familyName: FAMILIES[info.family].name } : undefined;
+}
+
+export const isSupportedModel = (model) => Boolean(MODELS[modelKey(model)]);
+
+/** The model as Siglent prints it ("SSA3032X Plus"), or the text unchanged if unknown. */
+export function normalizeModel(model) {
+  return MODELS[modelKey(model)]?.name ?? String(model ?? '').trim();
+}
+
+const PROFILES = new Map();
+/** Limits and command differences for a model; an unknown one gets the handheld platform. */
 export function profileFor(model) {
-  return normalizeModel(model).startsWith('SVA') ? SVA_PROFILE : SHA_PROFILE;
+  const key = modelKey(model);
+  if (!PROFILES.has(key)) {
+    const info = MODELS[key];
+    const { name, ...platform } = FAMILIES[info?.family ?? 'sha850a'];
+    const maxBandwidthHz = info?.maxBandwidthHz ?? platform.maxBandwidthHz;
+    PROFILES.set(
+      key,
+      Object.freeze({
+        ...platform,
+        family: info?.family ?? 'sha850a',
+        familyName: name,
+        rbwHz: RBW_HZ.filter((hz) => hz <= maxBandwidthHz),
+        vbwHz: VBW_HZ.filter((hz) => hz <= maxBandwidthHz),
+      })
+    );
+  }
+  return PROFILES.get(key);
 }
 export const SWEEP_RULES = ['normal', 'accuracy'];
 export const CONNECTIONS = ['auto', 'socket', 'vxi11'];
@@ -142,7 +239,7 @@ export function snapToLadder(hz, ladder = RBW_HZ) {
 }
 
 export function maxFrequencyFor(model) {
-  return MAX_FREQUENCY_HZ[normalizeModel(model)] ?? DEFAULT_MAX_FREQUENCY_HZ;
+  return MODELS[modelKey(model)]?.maxHz ?? DEFAULT_MAX_FREQUENCY_HZ;
 }
 
 const UNIT_SCALE = { HZ: 1, KHZ: 1e3, MHZ: 1e6, GHZ: 1e9, S: 1, MS: 1e-3, US: 1e-6, KS: 1e3 };
@@ -299,12 +396,13 @@ export class SHA850A {
     // freeze caused by *OPC? query" as fixed only in 1.8R4 (2024-12-19), so on
     // older firmware it can hang the unit's remote control. Settings are
     // confirmed by reading them back instead.
+    const { mode: spectrumMode, modeReplies } = this.profile;
     const mode = (await this.#query(':INST?')).toUpperCase();
-    if (mode !== 'SA') {
-      await this.#write(':INST SA');
-      await this.#waitFor(':INST?', 'SA', MODE_SWITCH_TIMEOUT_MS);
+    if (!modeReplies.includes(mode)) {
+      await this.#write(`:INST ${spectrumMode}`);
+      await this.#waitFor(':INST?', modeReplies, MODE_SWITCH_TIMEOUT_MS);
     }
-    // a plain swept spectrum reads SA on the SHA units and OFF on the SVA1000X
+    // a plain swept spectrum reads SA on the handheld platform and OFF on the bench one
     const plain = ['SA', 'OFF'];
     const measurement = (await this.#query(':INST:MEAS?')).toUpperCase();
     if (!plain.includes(measurement)) {

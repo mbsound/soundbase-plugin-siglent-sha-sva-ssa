@@ -1,9 +1,10 @@
-# SoundBase plugin: Siglent SHA850A, SHA860A and SVA1000X
+# SoundBase plugin: Siglent spectrum analyzers
 
-A [SoundBase](https://soundbase.app) plugin that turns a Siglent SHA851A,
-SHA852A, SHA861A or SHA862A handheld analyzer, or an SVA1015X, SVA1032X or
-SVA1075X bench analyzer, into a live-scan device over the network. Its sweeps
-become the trace on the plot, and SoundBase coordinates against them.
+A [SoundBase](https://soundbase.app) plugin that turns a Siglent spectrum
+analyzer into a live-scan device over the network: the SHA850A and SHA860A
+handhelds, the SSA5000A, and the SSA3000X, SSA3000X Plus, SSA3000X-R and
+SVA1000X bench analyzers. Its sweeps become the trace on the plot, and
+SoundBase coordinates against them.
 
 > **Not yet tried on a real analyzer.** The commands follow Siglent's own
 > LabVIEW instrument driver for this family (rev 1.1, 12/2023, which lists the
@@ -20,14 +21,37 @@ become the trace on the plot, and SoundBase coordinates against them.
 | SHA850A handheld | SHA852A | 9 kHz to 7.5 GHz |
 | SHA860A handheld | SHA861A | 9 kHz to 3.6 GHz |
 | SHA860A handheld | SHA862A | 9 kHz to 7.5 GHz |
-| SVA1000X bench | SVA1015X | 9 kHz to 1.5 GHz |
-| SVA1000X bench | SVA1032X | 9 kHz to 3.2 GHz |
-| SVA1000X bench | SVA1075X | 9 kHz to 7.5 GHz |
+| SSA5000A | SSA5083A | 9 kHz to 13.6 GHz |
+| SSA5000A | SSA5085A | 9 kHz to 26.5 GHz |
+| SSA3000X | SSA3021X | 9 kHz to 2.1 GHz |
+| SSA3000X | SSA3032X | 9 kHz to 3.2 GHz |
+| SSA3000X Plus | SSA3015X Plus | 9 kHz to 1.5 GHz |
+| SSA3000X Plus | SSA3021X Plus | 9 kHz to 2.1 GHz |
+| SSA3000X Plus | SSA3032X Plus | 9 kHz to 3.2 GHz |
+| SSA3000X Plus | SSA3075X Plus | 9 kHz to 7.5 GHz |
+| SSA3000X-R | SSA3032X-R | 9 kHz to 3.2 GHz |
+| SSA3000X-R | SSA3050X-R | 9 kHz to 5.0 GHz |
+| SSA3000X-R | SSA3075X-R | 9 kHz to 7.5 GHz |
+| SVA1000X | SVA1015X | 9 kHz to 1.5 GHz |
+| SVA1000X | SVA1032X | 9 kHz to 3.2 GHz |
+| SVA1000X | SVA1075X | 9 kHz to 7.5 GHz |
 
-Each is used as a spectrum analyzer only. The VNA, cable-test and modulation
-modes these units also have are not used; the plugin switches the analyzer to
-spectrum analyzer mode when it opens it. Other Siglent analyzers (SSA3000X,
-SSA3000X Plus, SSA5000A) are not supported and are not offered by discovery.
+Each is used as a spectrum analyzer only. The VNA, cable-test, modulation,
+real-time and EMI modes some of these units also have are not used; the plugin
+switches the analyzer to spectrum analyzer mode when it opens it. Any other
+Siglent instrument is not offered by discovery.
+
+None of these has been tried on real hardware yet. How well each family is
+documented, strongest first:
+
+- **SHA850A:** user manual, the LabVIEW driver that names it, firmware history.
+- **SVA1000X, SSA3000X Plus, SSA3000X-R:** one shared programming guide
+  (PG0703P_E02B) and the LabVIEW driver.
+- **SSA3000X:** its own programming guide (PG0703X-E03D) and the LabVIEW
+  driver, which Siglent tested on an SSA3032X.
+- **SSA5000A:** user manual (EN02A) with its command reference; the LabVIEW
+  driver lists the family.
+- **SHA860A:** manual and firmware comparison with the SHA850A.
 
 ## How it talks to the analyzer
 
@@ -52,18 +76,17 @@ automatic bandwidth controls consistent with the analyzer's readback.
 ## Install a test release without SoundBase Lab
 
 These instructions install the plugin directly into SoundBase Desktop for
-testing with a SHA851A, SHA852A, SHA861A, SHA862A, SVA1015X, SVA1032X or
-SVA1075X. The release includes
+testing with any of the models listed above. The release includes
 its JavaScript dependencies; you do not need Node.js, npm, NI-VISA, or a
 Siglent driver installed separately.
 
 1. Quit SoundBase Desktop.
-2. Open the [GitHub Releases page](https://github.com/mbsound/soundbase-plugin-siglent-sha-sva/releases/latest)
-   and download `siglent-sha-sva-0.1.1.zip` from **Assets**. Do not use the
+2. Open the [GitHub Releases page](https://github.com/mbsound/soundbase-plugin-siglent-sha-sva-ssa/releases/latest)
+   and download `siglent-sha-sva-ssa-0.1.2.zip` from **Assets**. Do not use the
    automatically generated **Source code** archives: they do not include the
    dependencies needed to run the plugin.
-3. Extract the zip. It contains a `siglent-sha-sva-pack` folder; rename that
-   folder to `siglent-sha-sva`.
+3. Extract the zip. It contains a `siglent-sha-sva-ssa-pack` folder; rename that
+   folder to `siglent-sha-sva-ssa`.
 4. Place the folder in the SoundBase Desktop plugins directory:
    - **macOS:** `~/Library/Application Support/SoundBase Desktop/plugins/`
      (in Finder, use **Go > Go to Folder** and paste the path).
@@ -71,22 +94,22 @@ Siglent driver installed separately.
      (paste the path into File Explorer's address bar).
 
    Create the `plugins` directory if necessary. The resulting path must end in
-   `plugins/siglent-sha-sva/soundbase-plugin.json`; `main.js` and
-   `node_modules` must be in that same `siglent-sha-sva` folder. If another
+   `plugins/siglent-sha-sva-ssa/soundbase-plugin.json`; `main.js` and
+   `node_modules` must be in that same `siglent-sha-sva-ssa` folder. If another
    copy of this plugin is already installed, keep only one copy. Back up an
    existing folder before replacing it.
 
-   **Upgrading from 0.1.0:** the plugin id changed from `siglent-sha850a` to
-   `siglent-sha-sva` in 0.1.1. Remove the old `siglent-sha850a` folder, and
-   add your analyzer again in any project that used it: SoundBase stores the
-   plugin id with each device, so devices added under 0.1.0 are not carried
-   over.
+   **Upgrading from 0.1.0 or 0.1.1:** the plugin id is `siglent-sha-sva-ssa`
+   from 0.1.2. It was `siglent-sha850a` in 0.1.0 and `siglent-sha-sva` in
+   0.1.1. Remove the old plugin folder, and add your analyzer again in any
+   project that used it: SoundBase stores the plugin id with each device, so
+   devices added under an earlier version are not carried over.
 5. Start SoundBase Desktop. Open **Settings > Plugins**, find **Siglent
-   SHA850A / SHA860A / SVA1000X**, and enable it if needed. Its log is available there
+   Spectrum Analyzers**, and enable it if needed. Its log is available there
    if it does not start.
 
 To remove the test installation, quit SoundBase Desktop and remove the
-`siglent-sha-sva` folder from the plugins directory.
+`siglent-sha-sva-ssa` folder from the plugins directory.
 
 ## Connect and test a real analyzer
 
@@ -116,22 +139,24 @@ once per sweep. After a settings change it restarts the sweep and waits one
 sweep time, so no trace mixes old and new settings. Removing the device turns
 sweeping back on, so the unit is live for whoever picks it up.
 
-What SoundBase can set: start/stop frequency (9 kHz to 7.5 GHz on the SHA852A
-and SHA862A, 3.6 GHz on the SHA851A and SHA861A), sweep points (201 to 10001), RBW and VBW (1 Hz to
-10 MHz in 1-3-10 steps, or auto), reference level, detector, input attenuation,
-preamp, and the sweep time rule.
+What SoundBase can set: start/stop frequency, RBW and VBW (1-3-10 steps, or
+auto), reference level, detector, input attenuation, preamp, the sweep time
+rule and, where the analyzer allows it, sweep points.
 
-The SVA1000X models differ, and the plugin follows the analyzer:
+The families fall into two groups that differ in a few ways, and the plugin
+follows the analyzer:
 
-| | SHA850A / SHA860A | SVA1000X |
+| | SHA850A, SHA860A, SSA5000A | SSA3000X, SSA3000X Plus, SSA3000X-R, SVA1000X |
 |---|---|---|
-| Top frequency | 3.6 or 7.5 GHz | 1.5 GHz (SVA1015X), 3.2 GHz (SVA1032X), 7.5 GHz (SVA1075X) |
 | Sweep points | 201 to 10001 | 751, fixed |
-| RBW and VBW | 1 Hz to 10 MHz | 1 Hz to 1 MHz |
+| RBW and VBW | 1 Hz to 10 MHz | 1 Hz to 1 MHz (3 MHz on the SSA3075X Plus and the SSA3000X-R) |
 | Reference level | -170 to +23 dBm | -100 to +30 dBm |
 | Attenuator | 0 to 50 dB, 2 dB steps | 0 to 51 dB, 1 dB steps |
 
-On an SVA1000X, whatever point count SoundBase asks for comes back as 751.
+On the second group, whatever point count SoundBase asks for comes back as
+751. Siglent's own documents disagree on some of these limits from one
+revision to the next, so the plugin sends the request and reports back what
+the analyzer says it settled on.
 
 ## Developing
 
@@ -163,18 +188,24 @@ or noted in the header of `driver/sha850a.js`.
 4. **A command the unit does not know.** A query shows as a timeout that names
    the command. A setting shows as a log line saying the analyzer flagged a
    setting (read from `*ESR?`). One is expected to be harmlessly rejected on
-   opening on the SHA units: the plugin sends both `:TRAC1:MODE` and
-   `:TRAC1:TYPE`. An SVA1000X is sent `:TRAC1:MODE` only.
+   opening on the SHA850A, SHA860A and SSA5000A: the plugin sends both
+   `:TRAC1:MODE` and `:TRAC1:TYPE`. The other families are sent `:TRAC1:MODE`
+   only.
 5. **Trace length.** If the log says the analyzer returned fewer points than
    asked for (the manual warns of this in FFT sweeps), the plugin reports the
    returned point count and passes the original samples to SoundBase.
 6. **Mode switching.** Open the device with the analyzer left in cable/antenna
    or VNA mode and confirm it comes back to spectrum analyzer mode.
-7. **SVA1000X only.** Confirm the model name the log shows after opening
-   (the guide's example identity is `SVA1015`, without the X; both are
-   accepted), that traces are 751 points, and that the analyzer is taken out
-   of any measurement (ACPR, channel power) left running.
-8. **Preamp and reference level defaults.** The plugin starts at -20 dBm with
+7. **SSA3000X, Plus, -R and SVA1000X.** Confirm the model name the log shows
+   after opening, that traces are 751 points, and that the analyzer is taken
+   out of any measurement (ACPR, channel power) left running. If a Plus or -R
+   unit is not recognised, the log line with its identity is what is needed:
+   nobody has confirmed how those models spell their name (the plugin accepts
+   `SSA3032X Plus`, `SSA3032X-Plus`, `SSA3032XP` and similar).
+8. **SSA5000A.** Its spectrum mode is named `GPSA` in the manual, and the
+   plugin sends that. An SSA5083A licensed up to 26.5 GHz is still limited to
+   13.6 GHz by the plugin.
+9. **Preamp and reference level defaults.** The plugin starts at -20 dBm with
    the preamp on, as the Rigol plugin does. Check that suits this front end.
 
 ## Firmware
@@ -185,9 +216,10 @@ The driver uses the former. See [the trace analysis](docs/firmware-trace-analysi
 for the handler addresses and limitations; neither form has been tested
 on a physical analyzer by this project.
 
-The SVA1000X firmware files were not read: they are obfuscated, and the
-programming guide already documents the commands. Their revision history adds
-nothing that changes the plugin. Siglent's IVI guide names 3.2.2.5.0 as the
+The SVA1000X, SSA3000X, SSA3000X Plus, SSA3000X-R and SSA5000A firmware files
+were not read: they are obfuscated, and Siglent's programming guides and
+manuals already document the commands. Their revision histories add nothing
+that changes the plugin. Siglent's IVI guide names 3.2.2.5.0 as the
 first SVA1000X firmware its IVI driver supports; whether older firmware
 behaves differently over plain SCPI is not known.
 

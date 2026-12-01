@@ -1,5 +1,6 @@
-// SoundBase adapter for the Siglent SHA851A / SHA852A / SHA861A / SHA862A
-// handhelds and the SVA1015X / SVA1032X / SVA1075X bench analyzers.
+// SoundBase adapter for Siglent spectrum analyzers: SHA850A, SHA860A,
+// SSA5000A, SSA3000X, SSA3000X Plus, SSA3000X-R and SVA1000X. The model list
+// lives in driver/sha850a.js (MODELS).
 //
 // This file knows the SoundBase contract: what open() must report, how
 // applyConfig() echoes, what a trace looks like. driver/sha850a.js knows the
@@ -13,32 +14,28 @@ import {
   SHA850A,
   probe,
   maxFrequencyFor,
-  MODEL_PATTERN,
+  MODELS,
+  modelInfo,
+  isSupportedModel,
   CONNECTIONS,
   MIN_FREQUENCY_HZ,
-  normalizeModel,
   DETECTORS,
   SWEEP_RULES,
 } from './driver/sha850a.js';
 
-export const PRODUCT = 'plugin:siglent-sha-sva/sha852a';
-export const PRODUCT_SHA851A = 'plugin:siglent-sha-sva/sha851a';
-export const PRODUCT_SHA861A = 'plugin:siglent-sha-sva/sha861a';
-export const PRODUCT_SHA862A = 'plugin:siglent-sha-sva/sha862a';
-export const PRODUCT_SVA1015X = 'plugin:siglent-sha-sva/sva1015x';
-export const PRODUCT_SVA1032X = 'plugin:siglent-sha-sva/sva1032x';
-export const PRODUCT_SVA1075X = 'plugin:siglent-sha-sva/sva1075x';
-
-const PRODUCTS = {
-  SHA851A: PRODUCT_SHA851A,
-  SHA852A: PRODUCT,
-  SHA861A: PRODUCT_SHA861A,
-  SHA862A: PRODUCT_SHA862A,
-  SVA1015X: PRODUCT_SVA1015X,
-  SVA1032X: PRODUCT_SVA1032X,
-  SVA1075X: PRODUCT_SVA1075X,
-};
-const productFor = (model) => PRODUCTS[normalizeModel(model)];
+const PRODUCT_PREFIX = 'plugin:siglent-sha-sva-ssa/';
+/** model name as Siglent prints it -> product id, for every model in the driver's table */
+export const PRODUCTS = Object.freeze(
+  Object.fromEntries(Object.values(MODELS).map((m) => [m.name, `${PRODUCT_PREFIX}${m.slug}`]))
+);
+export const PRODUCT = 'plugin:siglent-sha-sva-ssa/sha852a';
+export const PRODUCT_SHA851A = 'plugin:siglent-sha-sva-ssa/sha851a';
+export const PRODUCT_SHA861A = 'plugin:siglent-sha-sva-ssa/sha861a';
+export const PRODUCT_SHA862A = 'plugin:siglent-sha-sva-ssa/sha862a';
+export const PRODUCT_SVA1015X = 'plugin:siglent-sha-sva-ssa/sva1015x';
+export const PRODUCT_SVA1032X = 'plugin:siglent-sha-sva-ssa/sva1032x';
+export const PRODUCT_SVA1075X = 'plugin:siglent-sha-sva-ssa/sva1075x';
+const productFor = (model) => PRODUCTS[modelInfo(model)?.name];
 
 /** Above this, a live view is not live; tell the user why. */
 const SLOW_SWEEP_WARNING_MS = 10_000;
@@ -85,7 +82,7 @@ export async function discoverDevices(pluginConfig = {}) {
   const found = await Promise.all(
     addresses.map(async ({ host, port }) => {
       const identity = await probe({ host, port });
-      if (!identity || !MODEL_PATTERN.test(identity.model)) return null;
+      if (!identity || !isSupportedModel(identity.model)) return null;
       return {
         id: deviceId(host, port),
         name: `${identity.model} ${identity.serial ?? ''} (${host})`.replace('  ', ' '),
@@ -149,10 +146,10 @@ class SHA850AAdapter {
       );
     }
     const identity = instrument.identity;
-    if (!MODEL_PATTERN.test(identity.model ?? '')) {
+    if (!isSupportedModel(identity.model)) {
       await instrument.close();
       throw new Error(
-        `${this.host} is a ${identity.manufacturer} ${identity.model}, not a supported SHA850A, SHA860A or SVA1000X series analyzer.`
+        `${this.host} is a ${identity.manufacturer} ${identity.model}, not one of the Siglent analyzers this plugin supports.`
       );
     }
     if (deviceProductMismatch(this.deviceProduct, identity.model)) {

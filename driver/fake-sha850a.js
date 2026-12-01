@@ -31,8 +31,16 @@ export async function startFakeSHA850A({
   sweepDelayMs = 20,
   identity = 'Siglent Technologies,SHA852A,SHA8A0000000000,1.2.3.4',
   maxFrequencyHz = 7_500_000_000,
-  /** 'SVA' models the bench SVA1000X per its programming guide (PG0703P) */
+  /**
+   * 'SHA' models the handheld platform (SHA850A, SHA860A, SSA5000A); 'SVA' the
+   * bench platform (SVA1000X, SSA3000X, SSA3000X Plus, SSA3000X-R) per its
+   * programming guides.
+   */
   family = 'SHA',
+  /** what this unit calls spectrum analyzer mode: 'GPSA' on an SSA5000A */
+  spectrumMode = 'SA',
+  /** widest RBW/VBW; 3 MHz on the 7.5 GHz Plus and the X-R models */
+  maxBandwidthHz = null,
 } = {}) {
   const sva = family === 'SVA';
   const state = {
@@ -40,11 +48,12 @@ export async function startFakeSHA850A({
     maxFrequencyHz,
     /** what differs on an SVA1000X: fixed 751 points, tighter ladders, other limits */
     limits: sva
-      ? { fixedPoints: true, maxBwHz: 1e6, minRef: -100, maxRef: 30, maxAtten: 51, attenStep: 1 }
-      : { fixedPoints: false, maxBwHz: 1e7, minRef: -170, maxRef: 23, maxAtten: 50, attenStep: 2 },
+      ? { fixedPoints: true, maxBwHz: maxBandwidthHz ?? 1e6, minRef: -100, maxRef: 30, maxAtten: 51, attenStep: 1 }
+      : { fixedPoints: false, maxBwHz: maxBandwidthHz ?? 1e7, minRef: -170, maxRef: 23, maxAtten: 50, attenStep: 2 },
+    spectrumMode,
     plainMeasurement: sva ? 'OFF' : 'SA',
     traceTypeHeader: sva ? 'TRAC1:MODE' : 'TRAC1:TYPE',
-    mode: 'SA',
+    mode: spectrumMode,
     measurement: sva ? 'OFF' : 'SA',
     continuous: true,
     startHz: 0,
@@ -360,10 +369,17 @@ async function execute(raw, state) {
       // firmware before 1.8R4 could freeze on this; the driver must not ask
       state.opcQueries += isQuery ? 1 : 0;
       return isQuery ? '1' : undefined;
-    case 'INST':
+    case 'INST': {
       if (isQuery) return state.mode;
-      state.mode = arg.toUpperCase();
+      // the spectrum mode has one name per family (SA, or GPSA on the SSA5000A)
+      const want = arg.toUpperCase();
+      if (['SA', 'GPSA'].includes(want) && want !== state.spectrumMode) {
+        state.esr |= 0x10;
+        return undefined;
+      }
+      state.mode = want;
       return undefined;
+    }
     case 'INST:MEAS': {
       if (isQuery) return state.measurement;
       // each family has its own word for "no measurement running"

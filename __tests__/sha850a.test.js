@@ -15,6 +15,8 @@ import {
   parseTrace,
   parseNumber,
   snapToLadder,
+  normalizeModel,
+  isSupportedModel,
 } from '../driver/sha850a.js';
 import {
   PRODUCT,
@@ -24,6 +26,7 @@ import {
   PRODUCT_SVA1015X,
   PRODUCT_SVA1032X,
   PRODUCT_SVA1075X,
+  PRODUCTS,
   discoverDevices,
   createSpectrumAnalyzerAdapter,
 } from '../adapter.js';
@@ -97,6 +100,7 @@ test('every product the adapter announces is declared in the manifest', () => {
     PRODUCT_SVA1015X,
     PRODUCT_SVA1032X,
     PRODUCT_SVA1075X,
+    ...Object.values(PRODUCTS),
   ]) {
     assert.ok(declared.includes(product), `${product} not in ${declared}`);
     assert.ok(product.startsWith(`plugin:${manifest.id}/`));
@@ -141,6 +145,149 @@ for (const [model, product, maximum, connection] of [
       assert.equal(values.length, applied.pointCount);
       assert.ok(values.every(Number.isFinite));
       await adapter.stopSweep();
+    } finally {
+      await adapter.close();
+      await fake.close();
+    }
+  });
+}
+
+// --- every model in the driver's table, by platform ---------------------------
+
+test('the manifest declares exactly the models in the driver table', () => {
+  const declared = manifest.products.map((p) => p.deviceTypeId).sort();
+  assert.deepEqual(declared, Object.values(PRODUCTS).sort());
+  assert.equal(declared.length, 18);
+  for (const product of manifest.products) {
+    assert.equal(PRODUCTS[product.model.name], product.deviceTypeId, product.model.name);
+  }
+});
+
+test('a Plus or -R model is recognised however its identity spells it', () => {
+  for (const [reported, name] of [
+    ['SSA3032X Plus', 'SSA3032X Plus'],
+    ['SSA3032X-Plus', 'SSA3032X Plus'],
+    ['SSA3032XP', 'SSA3032X Plus'],
+    ['ssa3075x_plus', 'SSA3075X Plus'],
+    ['SSA3050X-R', 'SSA3050X-R'],
+    ['SSA3050XR', 'SSA3050X-R'],
+    ['SSA3032', 'SSA3032X'], // the guide's example identity drops the X
+    ['SVA1015', 'SVA1015X'],
+  ]) {
+    assert.equal(normalizeModel(reported), name);
+    assert.ok(isSupportedModel(reported), reported);
+  }
+  // near misses are not ours
+  for (const other of ['SSA3032X-RX', 'SSA3044X', 'SSA5086A', 'SVA1050X', 'SDS1104X-E']) {
+    assert.equal(isSupportedModel(other), false, other);
+  }
+});
+
+// [identity model, shown name, top frequency, widest RBW, fake options]
+const BENCH_MODELS = [
+  ['SSA3021X', 'SSA3021X', 2.1e9, 1e6],
+  ['SSA3032', 'SSA3032X', 3.2e9, 1e6],
+  ['SSA3015X Plus', 'SSA3015X Plus', 1.5e9, 1e6],
+  ['SSA3021X-Plus', 'SSA3021X Plus', 2.1e9, 1e6],
+  ['SSA3032XP', 'SSA3032X Plus', 3.2e9, 1e6],
+  ['SSA3075X Plus', 'SSA3075X Plus', 7.5e9, 3e6],
+  ['SSA3032X-R', 'SSA3032X-R', 3.2e9, 3e6],
+  ['SSA3050XR', 'SSA3050X-R', 5.0e9, 3e6],
+  ['SSA3075X-R', 'SSA3075X-R', 7.5e9, 3e6],
+];
+for (const [reported, name, maximum, maxBw] of BENCH_MODELS) {
+  test(`${name} (reporting "${reported}") is found, opens with bench limits, and sweeps 751 points`, async () => {
+    const fake = await startFakeSHA850A({
+      family: 'SVA',
+      identity: `Siglent Technologies,${reported},123,3.2.2.6.3R16`,
+      maxFrequencyHz: maximum,
+      maxBandwidthHz: maxBw,
+    });
+    const product = PRODUCTS[name];
+    assert.ok(product, name);
+    try {
+      const found = await discoverDevices({ addresses: `${HOST}:${fake.port}` });
+      assert.equal(found[0]?.product, product);
+      assert.ok(found[0].name.startsWith(name));
+    } finally {
+      // discovery's own connection is closed; the adapter below opens another
+    }
+    const adapter = createSpectrumAnalyzerAdapter({ product, config: { host: HOST, port: fake.port, connection: 'socket' } });
+    try {
+      const opened = await adapter.open();
+      assert.equal(opened.identity.model, name);
+      assert.equal(opened.capabilities.maxFrequencyHz, maximum);
+      assert.equal(Math.max(...opened.capabilities.rbwHz), maxBw);
+      assert.equal(opened.capabilities.maxRefLevelDbm, 30);
+      assert.equal(fake.state.traceType, 'WRIT');
+      assert.equal(fake.state.esr, 0);
+      const applied = await adapter.applyConfig({
+        startHz: maximum - 1_000_000,
+        stopHz: maximum + 1_000_000,
+        pointCount: 2001,
+        rbwHz: 10_000_000,
+      });
+      assert.equal(applied.stopHz, maximum);
+      assert.equal(applied.pointCount, 751);
+      assert.equal(applied.rbwHz, maxBw);
+      assert.ok(!fake.state.commandLog.some((c) => /SWE:POIN|TRAC1:TYPE|\*OPC/i.test(c)));
+      assert.equal(fake.state.esr, 0);
+      const values = await new Promise((resolve, reject) => {
+        const timer = setTimeout(() => reject(new Error('No sweep received')), 5_000);
+        adapter.onFatal = (err) => { clearTimeout(timer); reject(err); };
+        adapter.startSweep((v) => { clearTimeout(timer); resolve(v); }).catch(reject);
+      });
+      assert.equal(values.length, 751);
+      await adapter.stopSweep();
+    } finally {
+      await adapter.close();
+      await fake.close();
+    }
+  });
+}
+
+for (const [model, maximum] of [
+  ['SSA5083A', 13.6e9],
+  ['SSA5085A', 26.5e9],
+]) {
+  test(`${model} opens in GPSA mode with settable points and sweeps`, async () => {
+    const fake = await startFakeSHA850A({
+      identity: `Siglent Technologies,${model},123,1.9.0.2.3R10`,
+      maxFrequencyHz: 28e9,
+      spectrumMode: 'GPSA',
+    });
+    fake.state.mode = 'MA'; // left in modulation analysis by the last user
+    const product = PRODUCTS[model];
+    const adapter = createSpectrumAnalyzerAdapter({ product, config: { host: HOST, port: fake.port, connection: 'socket' } });
+    try {
+      const found = await discoverDevices({ addresses: `${HOST}:${fake.port}` });
+      assert.equal(found[0]?.product, product);
+      const opened = await adapter.open();
+      assert.equal(opened.identity.model, model);
+      // its spectrum mode is GPSA; an :INST SA would have been refused
+      assert.equal(fake.state.mode, 'GPSA');
+      assert.ok(fake.state.commandLog.some((c) => /^:INST GPSA$/i.test(c)));
+      assert.equal(fake.state.esr, 0);
+      assert.equal(opened.capabilities.maxFrequencyHz, maximum);
+      assert.equal(Math.max(...opened.capabilities.rbwHz), 10_000_000);
+      assert.equal(opened.capabilities.minRefLevelDbm, -170);
+      const applied = await adapter.applyConfig({
+        startHz: 5_000_000_000,
+        stopHz: 40_000_000_000,
+        pointCount: 2001,
+        controls: { attenuation: '15' },
+      });
+      assert.equal(applied.stopHz, maximum, 'clamped to the model, not the 28 GHz the firmware allows');
+      assert.equal(applied.pointCount, 2001);
+      assert.equal(Number(applied.controls.attenuation) % 2, 0, 'even attenuator steps only');
+      const values = await new Promise((resolve, reject) => {
+        const timer = setTimeout(() => reject(new Error('No sweep received')), 5_000);
+        adapter.onFatal = (err) => { clearTimeout(timer); reject(err); };
+        adapter.startSweep((v) => { clearTimeout(timer); resolve(v); }).catch(reject);
+      });
+      assert.equal(values.length, 2001);
+      await adapter.stopSweep();
+      assert.equal(fake.state.opcQueries, 0);
     } finally {
       await adapter.close();
       await fake.close();
