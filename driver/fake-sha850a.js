@@ -1,4 +1,4 @@
-// A fake SHA852A, so the tests run with nothing on the bench. One SCPI state,
+// A fake SHA852A (or, with family: 'SVA', an SVA1000X), so the tests run with nothing on the bench. One SCPI state,
 // served either as a raw SCPI socket or as a VXI-11 core channel.
 //
 // It models what the user manual documents, and nothing more: it is NOT a
@@ -31,12 +31,21 @@ export async function startFakeSHA850A({
   sweepDelayMs = 20,
   identity = 'Siglent Technologies,SHA852A,SHA8A0000000000,1.2.3.4',
   maxFrequencyHz = 7_500_000_000,
+  /** 'SVA' models the bench SVA1000X per its programming guide (PG0703P) */
+  family = 'SHA',
 } = {}) {
+  const sva = family === 'SVA';
   const state = {
     identity,
     maxFrequencyHz,
+    /** what differs on an SVA1000X: fixed 751 points, tighter ladders, other limits */
+    limits: sva
+      ? { fixedPoints: true, maxBwHz: 1e6, minRef: -100, maxRef: 30, maxAtten: 51, attenStep: 1 }
+      : { fixedPoints: false, maxBwHz: 1e7, minRef: -170, maxRef: 23, maxAtten: 50, attenStep: 2 },
+    plainMeasurement: sva ? 'OFF' : 'SA',
+    traceTypeHeader: sva ? 'TRAC1:MODE' : 'TRAC1:TYPE',
     mode: 'SA',
-    measurement: 'SA',
+    measurement: sva ? 'OFF' : 'SA',
     continuous: true,
     startHz: 0,
     stopHz: maxFrequencyHz,
@@ -311,11 +320,17 @@ const onOff = (arg) => /^(1|ON)$/i.test((arg ?? '').trim());
 const flag = (v) => (v ? '1' : '0');
 
 function coupleAttenuation(state) {
-  if (state.attenAuto) state.attenDb = clamp(Math.ceil((state.refLevelDbm + 20) / 2) * 2, 0, 50);
+  if (state.attenAuto) {
+    state.attenDb = clamp(Math.ceil((state.refLevelDbm + 20) / 2) * 2, 0, state.limits.maxAtten);
+  }
 }
 
+const ladder = (state, all) => all.filter((hz) => hz <= state.limits.maxBwHz);
+
 function coupleBandwidths(state) {
-  if (state.rbwAuto) state.rbwHz = snapToLadder((state.stopHz - state.startHz) / 100, RBW_HZ);
+  if (state.rbwAuto) {
+    state.rbwHz = snapToLadder((state.stopHz - state.startHz) / 100, ladder(state, RBW_HZ));
+  }
   if (state.vbwAuto) state.vbwHz = state.rbwHz;
 }
 
@@ -349,10 +364,17 @@ async function execute(raw, state) {
       if (isQuery) return state.mode;
       state.mode = arg.toUpperCase();
       return undefined;
-    case 'INST:MEAS':
+    case 'INST:MEAS': {
       if (isQuery) return state.measurement;
-      state.measurement = arg.toUpperCase();
+      // each family has its own word for "no measurement running"
+      const want = arg.toUpperCase();
+      if (['SA', 'OFF'].includes(want) && want !== state.plainMeasurement) {
+        state.esr |= 0x10;
+        return undefined;
+      }
+      state.measurement = want;
       return undefined;
+    }
     case 'INIT:CONT':
       if (isQuery) return flag(state.continuous);
       state.continuous = onOff(arg);
@@ -375,12 +397,17 @@ async function execute(raw, state) {
       coupleBandwidths(state);
       return undefined;
     case 'SWE:POIN':
+      if (state.limits.fixedPoints) {
+        // not a spectrum-analyzer command on the SVA1000X: no reply at all
+        state.esr |= 0x20;
+        return undefined;
+      }
       if (isQuery) return String(state.pointCountReadback ?? state.points);
       state.points = clamp(Math.round(parseNumber(arg)), 201, 10001);
       return undefined;
     case 'BWID:RES':
       if (isQuery) return sci(state.rbwHz);
-      state.rbwHz = snapToLadder(parseNumber(arg), RBW_HZ);
+      state.rbwHz = snapToLadder(parseNumber(arg), ladder(state, RBW_HZ));
       state.rbwAuto = false;
       coupleBandwidths(state);
       return undefined;
@@ -391,7 +418,7 @@ async function execute(raw, state) {
       return undefined;
     case 'BWID:VID':
       if (isQuery) return sci(state.vbwHz);
-      state.vbwHz = snapToLadder(parseNumber(arg), VBW_HZ);
+      state.vbwHz = snapToLadder(parseNumber(arg), ladder(state, VBW_HZ));
       state.vbwAuto = false;
       return undefined;
     case 'BWID:VID:AUTO':
@@ -401,7 +428,7 @@ async function execute(raw, state) {
       return undefined;
     case 'DISP:WIND:TRAC:Y:RLEV':
       if (isQuery) return sci(state.refLevelDbm);
-      state.refLevelDbm = clamp(parseNumber(arg), -170, 23);
+      state.refLevelDbm = clamp(parseNumber(arg), state.limits.minRef, state.limits.maxRef);
       coupleAttenuation(state);
       return undefined;
     case 'UNIT:POW':
@@ -409,6 +436,12 @@ async function execute(raw, state) {
       state.unit = arg.toUpperCase();
       return undefined;
     case 'TRAC1:TYPE':
+    case 'TRAC1:MODE':
+      // the SHA manual documents :TYPE, the SVA guide :MODE; each knows one
+      if (key !== state.traceTypeHeader) {
+        state.esr |= 0x20;
+        return undefined;
+      }
       if (isQuery) return state.traceType;
       state.traceType = arg.toUpperCase();
       return undefined;
@@ -424,7 +457,11 @@ async function execute(raw, state) {
       return undefined;
     case 'POW:ATT':
       if (isQuery) return String(state.attenDb);
-      state.attenDb = clamp(Math.round(parseNumber(arg) / 2) * 2, 0, 50);
+      state.attenDb = clamp(
+        Math.round(parseNumber(arg) / state.limits.attenStep) * state.limits.attenStep,
+        0,
+        state.limits.maxAtten
+      );
       state.attenAuto = false;
       return undefined;
     case 'POW:ATT:AUTO':
@@ -456,7 +493,7 @@ async function execute(raw, state) {
     }
     default:
       // an undefined header: a command error in the event register, and no
-      // reply. (:TRAC1:MODE lands here: the SHA850A manual has :TRAC1:TYPE.)
+      // reply.
       state.esr |= 0x20;
       return undefined;
   }

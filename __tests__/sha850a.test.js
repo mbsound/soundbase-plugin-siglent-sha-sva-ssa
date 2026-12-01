@@ -16,7 +16,17 @@ import {
   parseNumber,
   snapToLadder,
 } from '../driver/sha850a.js';
-import { PRODUCT, PRODUCT_SHA851A, PRODUCT_SHA861A, PRODUCT_SHA862A, discoverDevices, createSpectrumAnalyzerAdapter } from '../adapter.js';
+import {
+  PRODUCT,
+  PRODUCT_SHA851A,
+  PRODUCT_SHA861A,
+  PRODUCT_SHA862A,
+  PRODUCT_SVA1015X,
+  PRODUCT_SVA1032X,
+  PRODUCT_SVA1075X,
+  discoverDevices,
+  createSpectrumAnalyzerAdapter,
+} from '../adapter.js';
 
 const manifest = JSON.parse(
   readFileSync(new URL('../soundbase-plugin.json', import.meta.url), 'utf8')
@@ -79,7 +89,15 @@ test('the manifest is valid and the handshake reports a real port', () => {
 
 test('every product the adapter announces is declared in the manifest', () => {
   const declared = manifest.products.map((p) => p.deviceTypeId);
-  for (const product of [PRODUCT, PRODUCT_SHA851A, PRODUCT_SHA861A, PRODUCT_SHA862A]) {
+  for (const product of [
+    PRODUCT,
+    PRODUCT_SHA851A,
+    PRODUCT_SHA861A,
+    PRODUCT_SHA862A,
+    PRODUCT_SVA1015X,
+    PRODUCT_SVA1032X,
+    PRODUCT_SVA1075X,
+  ]) {
     assert.ok(declared.includes(product), `${product} not in ${declared}`);
     assert.ok(product.startsWith(`plugin:${manifest.id}/`));
   }
@@ -129,6 +147,136 @@ for (const [model, product, maximum, connection] of [
     }
   });
 }
+
+// --- SVA1000X: same LabVIEW driver, limits from programming guide PG0703P ---
+
+test('the three SVA1000X models are discovered under their own products', async () => {
+  const units = await Promise.all([
+    // the guide's example identity has no trailing X; real units are expected to
+    startFakeSHA850A({ family: 'SVA', identity: 'Siglent,SVA1015,15,3.2.2.4.0R2', maxFrequencyHz: 1_500_000_000 }),
+    startFakeSHA850A({ family: 'SVA', identity: 'Siglent Technologies,SVA1032X,32,3.2.2.3.2', maxFrequencyHz: 3_200_000_000 }),
+    startFakeSHA850A({ family: 'SVA', identity: 'Siglent Technologies,SVA1075X,75,3.2.2.6.3R16' }),
+  ]);
+  try {
+    const found = await discoverDevices({ addresses: units.map((u) => `${HOST}:${u.port}`).join(',') });
+    assert.deepEqual(
+      found.map((u) => u.product),
+      [PRODUCT_SVA1015X, PRODUCT_SVA1032X, PRODUCT_SVA1075X]
+    );
+    assert.match(found[0].name, /SVA1015X/);
+  } finally {
+    await Promise.all(units.map((u) => u.close()));
+  }
+});
+
+for (const [model, product, maximum, connection] of [
+  ['SVA1015X', PRODUCT_SVA1015X, 1_500_000_000, 'socket'],
+  ['SVA1032X', PRODUCT_SVA1032X, 3_200_000_000, 'vxi11'],
+  ['SVA1075X', PRODUCT_SVA1075X, 7_500_000_000, 'socket'],
+]) {
+  test(`${model} opens with its own limits, keeps 751 points, and sweeps over ${connection}`, async () => {
+    const fake = await startFakeSHA850A({
+      family: 'SVA',
+      transport: connection,
+      identity: `Siglent Technologies,${model},123,3.2.2.4.0R2`,
+      maxFrequencyHz: maximum,
+    });
+    fake.state.measurement = 'ACPR'; // left in a measurement by the last user
+    const adapter = createSpectrumAnalyzerAdapter({ product, config: { host: HOST, port: fake.port, connection } });
+    try {
+      const opened = await adapter.open();
+      assert.equal(opened.identity.model, model);
+      const caps = opened.capabilities;
+      assert.equal(caps.maxFrequencyHz, maximum);
+      assert.equal(Math.max(...caps.rbwHz), 1_000_000);
+      assert.equal(Math.max(...caps.vbwHz), 1_000_000);
+      assert.equal(caps.minRefLevelDbm, -100);
+      assert.equal(caps.maxRefLevelDbm, 30);
+      const choices = (id) => caps.controls.find((c) => c.id === id).choices.map((c) => c.id);
+      assert.ok(choices('attenuation').includes('15'), '1 dB attenuator steps');
+      assert.ok(!choices('vbwHz').includes('3000000'));
+      // opening: plain spectrum is OFF here, and only :TRAC1:MODE is sent
+      assert.equal(fake.state.measurement, 'OFF');
+      assert.equal(fake.state.traceType, 'WRIT');
+      assert.ok(!fake.state.commandLog.some((c) => /TRAC1:TYPE/i.test(c)));
+      assert.equal(fake.state.esr, 0);
+
+      const applied = await adapter.applyConfig({
+        startHz: maximum - 1_000_000,
+        stopHz: maximum + 1_000_000,
+        pointCount: 2001,
+        rbwHz: 10_000_000,
+        vbwHz: 30_000,
+        refLevelDbm: 45,
+        controls: { attenuation: '77' },
+      });
+      assert.equal(applied.stopHz, maximum);
+      assert.equal(applied.pointCount, 751, 'sweep points are fixed on the SVA1000X');
+      assert.equal(applied.rbwHz, 1_000_000);
+      assert.equal(applied.vbwHz, 30_000);
+      assert.equal(applied.refLevelDbm, 30);
+      assert.equal(applied.controls.attenuation, '51');
+      // the point count is never asked for or set: the SVA has no such command
+      assert.ok(!fake.state.commandLog.some((c) => /SWE:POIN/i.test(c)));
+      assert.equal(fake.state.esr, 0);
+
+      const odd = await adapter.applyConfig({ controls: { attenuation: '15' } });
+      assert.equal(odd.controls.attenuation, '15');
+
+      const values = await new Promise((resolve, reject) => {
+        const timer = setTimeout(() => reject(new Error('No sweep received')), 5_000);
+        adapter.onFatal = (err) => { clearTimeout(timer); reject(err); };
+        adapter.startSweep((v) => { clearTimeout(timer); resolve(v); }).catch(reject);
+      });
+      assert.equal(values.length, 751);
+      await adapter.stopSweep();
+      // a socket write is not acknowledged, so give the fake a moment to take it
+      for (let i = 0; i < 20 && fake.state.continuous; i++) await new Promise((r) => setTimeout(r, 25));
+      assert.equal(fake.state.continuous, false);
+      assert.equal(fake.state.opcQueries, 0);
+    } finally {
+      await adapter.close();
+      await fake.close();
+    }
+  });
+}
+
+test('SoundBase can add and sweep an SVA1032X using its declared product', async () => {
+  const fake = await startFakeSHA850A({
+    family: 'SVA',
+    identity: 'Siglent Technologies,SVA1032X,32,3.2.2.3.2',
+    maxFrequencyHz: 3_200_000_000,
+  });
+  const id = `net:${HOST}:${fake.port}`;
+  const path = `/devices/${encodeURIComponent(id)}`;
+  try {
+    const added = await request('POST', '/devices', { id, product: PRODUCT_SVA1032X, config: { host: HOST, port: fake.port, connection: 'socket' } });
+    assert.ok([200, 201].includes(added.status), JSON.stringify(added.body));
+    const configured = await request('POST', `${path}/configuration`, { startHz: START_HZ, stopHz: STOP_HZ, pointCount: 1001 });
+    assert.equal(configured.status, 200, JSON.stringify(configured.body));
+    assert.equal(configured.body.pointCount, 751);
+    assert.equal((await deviceRecord(id)).capabilities.maxFrequencyHz, 3_200_000_000);
+    assert.equal((await request('POST', `${path}/sweep/start`)).status, 200);
+    const trace = await request('GET', `${path}/trace`);
+    assert.equal(trace.status, 200, JSON.stringify(trace.body));
+    assert.equal(trace.body.amplitudesDbm.length, 751);
+    assert.equal((await request('POST', `${path}/sweep/stop`)).status, 200);
+  } finally {
+    await request('DELETE', path);
+    await fake.close();
+  }
+});
+
+test('an SVA1032X cannot be opened as an SVA1075X', async () => {
+  const fake = await startFakeSHA850A({ family: 'SVA', identity: 'Siglent,SVA1032X,1,3.2', maxFrequencyHz: 3_200_000_000 });
+  const adapter = createSpectrumAnalyzerAdapter({ product: PRODUCT_SVA1075X, config: { host: HOST, port: fake.port, connection: 'socket' } });
+  try {
+    await assert.rejects(adapter.open(), /SVA1032X.*selected product/);
+  } finally {
+    await adapter.close();
+    await fake.close();
+  }
+});
 
 test('SoundBase can add and sweep an SHA861A using its declared product', async () => {
   const fake = await startFakeSHA850A({ identity: 'Siglent,SHA861A,861,1.6R10', maxFrequencyHz: 3_600_000_000 });

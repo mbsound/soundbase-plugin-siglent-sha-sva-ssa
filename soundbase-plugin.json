@@ -1,7 +1,7 @@
 {
   "manifestVersion": 1,
   "id": "siglent-sha850a",
-  "name": "Siglent SHA850A / SHA860A",
+  "name": "Siglent SHA850A / SHA860A / SVA1000X",
   "version": "0.1.0",
   "license": "MIT",
   "platforms": [
@@ -120,6 +120,72 @@
       "traits": {
         "isSpectrumAnalyzer": true
       }
+    },
+    {
+      "deviceTypeId": "plugin:siglent-sha850a/sva1015x",
+      "manufacturer": {
+        "id": "siglent",
+        "name": "Siglent"
+      },
+      "model": {
+        "id": "sva1015x",
+        "name": "SVA1015X",
+        "displayName": "Siglent SVA1015X (LAN, 1.5 GHz)"
+      },
+      "family": {
+        "id": "siglent-sva1000x",
+        "name": "SVA1000X"
+      },
+      "capabilities": {
+        "spectrumAnalyzer": true
+      },
+      "traits": {
+        "isSpectrumAnalyzer": true
+      }
+    },
+    {
+      "deviceTypeId": "plugin:siglent-sha850a/sva1032x",
+      "manufacturer": {
+        "id": "siglent",
+        "name": "Siglent"
+      },
+      "model": {
+        "id": "sva1032x",
+        "name": "SVA1032X",
+        "displayName": "Siglent SVA1032X (LAN, 3.2 GHz)"
+      },
+      "family": {
+        "id": "siglent-sva1000x",
+        "name": "SVA1000X"
+      },
+      "capabilities": {
+        "spectrumAnalyzer": true
+      },
+      "traits": {
+        "isSpectrumAnalyzer": true
+      }
+    },
+    {
+      "deviceTypeId": "plugin:siglent-sha850a/sva1075x",
+      "manufacturer": {
+        "id": "siglent",
+        "name": "Siglent"
+      },
+      "model": {
+        "id": "sva1075x",
+        "name": "SVA1075X",
+        "displayName": "Siglent SVA1075X (LAN, 7.5 GHz)"
+      },
+      "family": {
+        "id": "siglent-sva1000x",
+        "name": "SVA1000X"
+      },
+      "capabilities": {
+        "spectrumAnalyzer": true
+      },
+      "traits": {
+        "isSpectrumAnalyzer": true
+      }
     }
   ],
   "pluginConfigFields": [
@@ -127,7 +193,7 @@
       "id": "addresses",
       "type": "textinput",
       "label": "Analyzer addresses",
-      "help": "IP addresses or hostnames of SHA850A or SHA860A analyzers on the show network, separated by commas. Each one is probed while SoundBase is looking for devices. You can also add a unit by address from the device picker instead."
+      "help": "IP addresses or hostnames of SHA850A, SHA860A or SVA1000X analyzers on the show network, separated by commas. Each one is probed while SoundBase is looking for devices. You can also add a unit by address from the device picker instead."
     }
   ],
   "stateKeys": [],

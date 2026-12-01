@@ -1,13 +1,15 @@
-# SoundBase plugin: Siglent SHA850A and SHA860A
+# SoundBase plugin: Siglent SHA850A, SHA860A and SVA1000X
 
 A [SoundBase](https://soundbase.app) plugin that turns a Siglent SHA851A,
-SHA852A, SHA861A or SHA862A handheld analyzer into a live-scan device over the network. Its sweeps
+SHA852A, SHA861A or SHA862A handheld analyzer, or an SVA1015X, SVA1032X or
+SVA1075X bench analyzer, into a live-scan device over the network. Its sweeps
 become the trace on the plot, and SoundBase coordinates against them.
 
 > **Not yet tried on a real analyzer.** The commands follow Siglent's own
 > LabVIEW instrument driver for this family (rev 1.1, 12/2023, which lists the
 > SHA850A as supported), with the SHA850A and SHA860A manuals and firmware
-> used to compare the command sets. It is tested against a fake instrument. The first session with a real
+> used to compare the command sets. The SVA1000X uses the same LabVIEW driver;
+> its limits come from Siglent's programming guide (PG0703P_E02B). It is tested against a fake instrument. The first session with a real
 > unit is the real test; the checklist at the bottom says what to look for.
 
 ## How it talks to the analyzer
@@ -33,7 +35,8 @@ automatic bandwidth controls consistent with the analyzer's readback.
 ## Install a test release without SoundBase Lab
 
 These instructions install the plugin directly into SoundBase Desktop for
-testing with a SHA851A, SHA852A, SHA861A, or SHA862A. The release includes
+testing with a SHA851A, SHA852A, SHA861A, SHA862A, SVA1015X, SVA1032X or
+SVA1075X. The release includes
 its JavaScript dependencies; you do not need Node.js, npm, NI-VISA, or a
 Siglent driver installed separately.
 
@@ -95,6 +98,18 @@ and SHA862A, 3.6 GHz on the SHA851A and SHA861A), sweep points (201 to 10001), R
 10 MHz in 1-3-10 steps, or auto), reference level, detector, input attenuation,
 preamp, and the sweep time rule.
 
+The SVA1000X models differ, and the plugin follows the analyzer:
+
+| | SHA850A / SHA860A | SVA1000X |
+|---|---|---|
+| Top frequency | 3.6 or 7.5 GHz | 1.5 GHz (SVA1015X), 3.2 GHz (SVA1032X), 7.5 GHz (SVA1075X) |
+| Sweep points | 201 to 10001 | 751, fixed |
+| RBW and VBW | 1 Hz to 10 MHz | 1 Hz to 1 MHz |
+| Reference level | -170 to +23 dBm | -100 to +30 dBm |
+| Attenuator | 0 to 50 dB, 2 dB steps | 0 to 51 dB, 1 dB steps |
+
+On an SVA1000X, whatever point count SoundBase asks for comes back as 751.
+
 ## Developing
 
 ```sh
@@ -125,13 +140,18 @@ or noted in the header of `driver/sha850a.js`.
 4. **A command the unit does not know.** A query shows as a timeout that names
    the command. A setting shows as a log line saying the analyzer flagged a
    setting (read from `*ESR?`). One is expected to be harmlessly rejected on
-   opening: the plugin sends both `:TRAC1:MODE` and `:TRAC1:TYPE`.
+   opening on the SHA units: the plugin sends both `:TRAC1:MODE` and
+   `:TRAC1:TYPE`. An SVA1000X is sent `:TRAC1:MODE` only.
 5. **Trace length.** If the log says the analyzer returned fewer points than
    asked for (the manual warns of this in FFT sweeps), the plugin reports the
    returned point count and passes the original samples to SoundBase.
 6. **Mode switching.** Open the device with the analyzer left in cable/antenna
    or VNA mode and confirm it comes back to spectrum analyzer mode.
-7. **Preamp and reference level defaults.** The plugin starts at -20 dBm with
+7. **SVA1000X only.** Confirm the model name the log shows after opening
+   (the guide's example identity is `SVA1015`, without the X; both are
+   accepted), that traces are 751 points, and that the analyzer is taken out
+   of any measurement (ACPR, channel power) left running.
+8. **Preamp and reference level defaults.** The plugin starts at -20 dBm with
    the preamp on, as the Rigol plugin does. Check that suits this front end.
 
 ## Firmware
@@ -141,6 +161,12 @@ indicates that both `:TRAC? 1` and `:TRAC1?` select trace 1.
 The driver uses the former. See [the trace analysis](docs/firmware-trace-analysis.md)
 for the handler addresses and limitations; neither form has been tested
 on a physical analyzer by this project.
+
+The SVA1000X firmware files were not read: they are obfuscated, and the
+programming guide already documents the commands. Their revision history adds
+nothing that changes the plugin. Siglent's IVI guide names 3.2.2.5.0 as the
+first SVA1000X firmware its IVI driver supports; whether older firmware
+behaves differently over plain SCPI is not known.
 
 The plugin never sends `*OPC?`:
 The SHA850A revision history lists "SCPI freeze caused by *OPC? query" as fixed

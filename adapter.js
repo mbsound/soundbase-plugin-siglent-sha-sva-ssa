@@ -1,4 +1,5 @@
-// SoundBase adapter for the Siglent SHA851A / SHA852A / SHA861A / SHA862A.
+// SoundBase adapter for the Siglent SHA851A / SHA852A / SHA861A / SHA862A
+// handhelds and the SVA1015X / SVA1032X / SVA1075X bench analyzers.
 //
 // This file knows the SoundBase contract: what open() must report, how
 // applyConfig() echoes, what a trace looks like. driver/sha850a.js knows the
@@ -15,10 +16,7 @@ import {
   MODEL_PATTERN,
   CONNECTIONS,
   MIN_FREQUENCY_HZ,
-  RBW_HZ,
-  VBW_HZ,
-  MIN_REF_LEVEL_DBM,
-  MAX_REF_LEVEL_DBM,
+  normalizeModel,
   DETECTORS,
   SWEEP_RULES,
 } from './driver/sha850a.js';
@@ -27,14 +25,20 @@ export const PRODUCT = 'plugin:siglent-sha850a/sha852a';
 export const PRODUCT_SHA851A = 'plugin:siglent-sha850a/sha851a';
 export const PRODUCT_SHA861A = 'plugin:siglent-sha850a/sha861a';
 export const PRODUCT_SHA862A = 'plugin:siglent-sha850a/sha862a';
+export const PRODUCT_SVA1015X = 'plugin:siglent-sha850a/sva1015x';
+export const PRODUCT_SVA1032X = 'plugin:siglent-sha850a/sva1032x';
+export const PRODUCT_SVA1075X = 'plugin:siglent-sha850a/sva1075x';
 
 const PRODUCTS = {
   SHA851A: PRODUCT_SHA851A,
   SHA852A: PRODUCT,
   SHA861A: PRODUCT_SHA861A,
   SHA862A: PRODUCT_SHA862A,
+  SVA1015X: PRODUCT_SVA1015X,
+  SVA1032X: PRODUCT_SVA1032X,
+  SVA1075X: PRODUCT_SVA1075X,
 };
-const productFor = (model) => PRODUCTS[String(model ?? '').toUpperCase()];
+const productFor = (model) => PRODUCTS[normalizeModel(model)];
 
 /** Above this, a live view is not live; tell the user why. */
 const SLOW_SWEEP_WARNING_MS = 10_000;
@@ -50,9 +54,13 @@ const SWEEP_OVERHEAD_MS = 400;
 const MIN_TRACE_INTERVAL_MS = 50;
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
-const ATTENUATION_CHOICES = [
+/** A spread of settings the attenuator can actually take: 2 dB steps on the SHA, 1 dB on the SVA. */
+const attenuationChoices = (profile) => [
   { id: 'auto', label: 'Auto' },
-  ...[0, 6, 10, 16, 20, 30, 40, 50].map((db) => ({ id: String(db), label: `${db} dB` })),
+  ...(profile.attenuationStepDb === 1
+    ? [0, 5, 10, 15, 20, 30, 40, 50]
+    : [0, 6, 10, 16, 20, 30, 40, 50]
+  ).map((db) => ({ id: String(db), label: `${db} dB` })),
 ];
 
 const DETECTOR_CHOICES = [
@@ -62,9 +70,9 @@ const DETECTOR_CHOICES = [
   { id: 'NORM', label: 'Normal' },
   { id: 'AVER', label: 'Average' },
 ];
-const VBW_CHOICES = [
+const vbwChoices = (profile) => [
   { id: 'auto', label: 'Auto' },
-  ...VBW_HZ.map((hz) => ({
+  ...profile.vbwHz.map((hz) => ({
     id: String(hz),
     label: hz >= 1e6 ? `${hz / 1e6} MHz` : hz >= 1e3 ? `${hz / 1e3} kHz` : `${hz} Hz`,
   })),
@@ -144,7 +152,7 @@ class SHA850AAdapter {
     if (!MODEL_PATTERN.test(identity.model ?? '')) {
       await instrument.close();
       throw new Error(
-        `${this.host} is a ${identity.manufacturer} ${identity.model}, not a supported SHA851A, SHA852A, SHA861A, or SHA862A analyzer.`
+        `${this.host} is a ${identity.manufacturer} ${identity.model}, not a supported SHA850A, SHA860A or SVA1000X series analyzer.`
       );
     }
     if (deviceProductMismatch(this.deviceProduct, identity.model)) {
@@ -166,15 +174,16 @@ class SHA850AAdapter {
     console.log(
       `[net:${this.host}] ${identity.model} firmware ${identity.firmware ?? '?'} over ${instrument.transport}`
     );
+    const profile = instrument.profile;
 
     return {
       capabilities: {
         minFrequencyHz: MIN_FREQUENCY_HZ,
         maxFrequencyHz: maxFrequencyFor(identity.model),
-        rbwHz: [...RBW_HZ],
-        vbwHz: [...VBW_HZ],
-        minRefLevelDbm: MIN_REF_LEVEL_DBM,
-        maxRefLevelDbm: MAX_REF_LEVEL_DBM,
+        rbwHz: [...profile.rbwHz],
+        vbwHz: [...profile.vbwHz],
+        minRefLevelDbm: profile.minRefLevelDbm,
+        maxRefLevelDbm: profile.maxRefLevelDbm,
         controls: [
           {
             id: 'detector',
@@ -189,7 +198,7 @@ class SHA850AAdapter {
             type: 'dropdown',
             label: 'Attenuation',
             default: 'auto',
-            choices: ATTENUATION_CHOICES,
+            choices: attenuationChoices(profile),
             help: 'Auto couples the attenuator to the reference level. Raise it if strong nearby transmitters are compressing the front end.',
           },
           {
@@ -219,7 +228,7 @@ class SHA850AAdapter {
             type: 'dropdown',
             label: 'VBW',
             default: 'auto',
-            choices: VBW_CHOICES,
+            choices: vbwChoices(profile),
             help: 'Video bandwidth. Auto couples VBW to RBW.',
           },
           {
@@ -228,8 +237,8 @@ class SHA850AAdapter {
             label: 'Ref level',
             unit: 'dBm',
             default: DEFAULT_REF_LEVEL_DBM,
-            min: MIN_REF_LEVEL_DBM,
-            max: MAX_REF_LEVEL_DBM,
+            min: profile.minRefLevelDbm,
+            max: profile.maxRefLevelDbm,
             step: 1,
             help: 'Reference level at the top of the analyzer display.',
           },

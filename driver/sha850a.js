@@ -1,5 +1,5 @@
-// The Siglent SHA850A and SHA860A handheld analyzers in spectrum
-// analyzer mode, over the LAN port.
+// The Siglent SHA850A and SHA860A handheld analyzers and the SVA1000X bench
+// analyzers, in spectrum analyzer mode, over the LAN port.
 //
 // This file knows the instrument's SCPI dialect; it knows nothing about
 // SoundBase. adapter.js translates between the two.
@@ -43,11 +43,23 @@
 //     log scale first and send exact ladder values.
 //   - The attenuator is 0-50 dB in 2 dB steps (3.4.2).
 //   - Detectors: POS, NEG, SAMP, AVER, NORMAL.
+//
+// SVA1000X (SVA1015X, SVA1032X, SVA1075X). Same LabVIEW driver; the
+// differences are from Siglent's programming guide PG0703P_E02B and are
+// carried by the SVA profile below:
+//   - 751 sweep points, fixed. Spectrum analyzer mode has no :SWE:POIN.
+//   - RBW and VBW ladders stop at 1 MHz.
+//   - Attenuator 0-51 dB in 1 dB steps; reference level -100 to +30 dBm.
+//   - :INST:MEAS reads OFF, not SA, when no measurement is running.
+//   - Trace type is :TRAC1:MODE only.
+//   - The guide's example identity is "Siglent,SVA1015,...", without the X,
+//     so both spellings are accepted.
+//   UNVERIFIED on a real SVA, like everything else here.
 
 import { Vxi11Client } from './vxi11.js';
 import { ScpiSocketClient, DEFAULT_SCPI_PORT } from './scpi-socket.js';
 
-export const MODEL_PATTERN = /^SHA8[56][12]A$/i;
+export const MODEL_PATTERN = /^(SHA8[56][12]A|SVA10(15|32|75)X?)$/i;
 export const MIN_FREQUENCY_HZ = 9_000;
 /** Rated frequency range of each supported model. */
 export const MAX_FREQUENCY_HZ = {
@@ -55,7 +67,16 @@ export const MAX_FREQUENCY_HZ = {
   SHA852A: 7_500_000_000,
   SHA861A: 3_600_000_000,
   SHA862A: 7_500_000_000,
+  SVA1015X: 1_500_000_000,
+  SVA1032X: 3_200_000_000,
+  SVA1075X: 7_500_000_000,
 };
+
+/** "sva1015" and "SVA1015X" are the same model; the name used everywhere is the latter. */
+export function normalizeModel(model) {
+  const name = String(model ?? '').trim().toUpperCase();
+  return /^SVA10(15|32|75)$/.test(name) ? `${name}X` : name;
+}
 export const DEFAULT_MAX_FREQUENCY_HZ = 7_500_000_000;
 export const MIN_SPAN_HZ = 100;
 export const MIN_POINT_COUNT = 201;
@@ -68,6 +89,38 @@ export const MIN_ATTENUATION_DB = 0;
 export const MAX_ATTENUATION_DB = 50;
 export const ATTENUATION_STEP_DB = 2;
 export const DETECTORS = ['POS', 'NEG', 'SAMP', 'AVER', 'NORM'];
+
+/** What differs between the handheld SHA units and the bench SVA1000X. */
+const SHA_PROFILE = Object.freeze({
+  family: 'SHA',
+  fixedPointCount: null,
+  rbwHz: RBW_HZ,
+  vbwHz: VBW_HZ,
+  minRefLevelDbm: MIN_REF_LEVEL_DBM,
+  maxRefLevelDbm: MAX_REF_LEVEL_DBM,
+  maxAttenuationDb: MAX_ATTENUATION_DB,
+  attenuationStepDb: ATTENUATION_STEP_DB,
+  /** what :INST:MEAS is set to for a plain swept spectrum */
+  plainMeasurement: 'SA',
+  /** the manual says :TRAC:TYPE, the LabVIEW driver :TRAC:MODE: send both */
+  traceTypeCommands: [':TRAC1:MODE WRIT', ':TRAC1:TYPE WRIT'],
+});
+const SVA_PROFILE = Object.freeze({
+  family: 'SVA',
+  fixedPointCount: 751,
+  rbwHz: RBW_HZ.filter((hz) => hz <= 1e6),
+  vbwHz: VBW_HZ.filter((hz) => hz <= 1e6),
+  minRefLevelDbm: -100,
+  maxRefLevelDbm: 30,
+  maxAttenuationDb: 51,
+  attenuationStepDb: 1,
+  plainMeasurement: 'OFF',
+  traceTypeCommands: [':TRAC1:MODE WRIT'],
+});
+
+export function profileFor(model) {
+  return normalizeModel(model).startsWith('SVA') ? SVA_PROFILE : SHA_PROFILE;
+}
 export const SWEEP_RULES = ['normal', 'accuracy'];
 export const CONNECTIONS = ['auto', 'socket', 'vxi11'];
 
@@ -89,7 +142,7 @@ export function snapToLadder(hz, ladder = RBW_HZ) {
 }
 
 export function maxFrequencyFor(model) {
-  return MAX_FREQUENCY_HZ[String(model ?? '').toUpperCase()] ?? DEFAULT_MAX_FREQUENCY_HZ;
+  return MAX_FREQUENCY_HZ[normalizeModel(model)] ?? DEFAULT_MAX_FREQUENCY_HZ;
 }
 
 const UNIT_SCALE = { HZ: 1, KHZ: 1e3, MHZ: 1e6, GHZ: 1e9, S: 1, MS: 1e-3, US: 1e-6, KS: 1e3 };
@@ -127,6 +180,11 @@ export class SHA850A {
 
   get connected() {
     return !!this.#link?.connected;
+  }
+
+  /** The limits and command differences of the connected model's family. */
+  get profile() {
+    return profileFor(this.identity?.model);
   }
 
   // -- connection ------------------------------------------------------------
@@ -177,7 +235,7 @@ export class SHA850A {
         `${this.host} answered *IDN? with "${reply}", which is not an instrument identity`
       );
     }
-    return { manufacturer, model, serial, firmware };
+    return { manufacturer, model: normalizeModel(model), serial, firmware };
   }
 
   /** Drop the connection. Never throws. */
@@ -246,18 +304,19 @@ export class SHA850A {
       await this.#write(':INST SA');
       await this.#waitFor(':INST?', 'SA', MODE_SWITCH_TIMEOUT_MS);
     }
+    // a plain swept spectrum reads SA on the SHA units and OFF on the SVA1000X
+    const plain = ['SA', 'OFF'];
     const measurement = (await this.#query(':INST:MEAS?')).toUpperCase();
-    if (measurement !== 'SA') {
-      await this.#write(':INST:MEAS SA');
-      await this.#waitFor(':INST:MEAS?', 'SA', MODE_SWITCH_TIMEOUT_MS);
+    if (!plain.includes(measurement)) {
+      await this.#write(`:INST:MEAS ${this.profile.plainMeasurement}`);
+      await this.#waitFor(':INST:MEAS?', plain, MODE_SWITCH_TIMEOUT_MS);
     }
     await this.#write(':FORM ASC');
     await this.#write(':UNIT:POW DBM');
     // clear-write: the LabVIEW driver spells it :TRAC:MODE, the SHA850A manual
-    // :TRAC:TYPE. Send both; the one the unit does not know is a command error
-    // that the *CLS below wipes.
-    await this.#write(':TRAC1:MODE WRIT');
-    await this.#write(':TRAC1:TYPE WRIT');
+    // :TRAC:TYPE. The SHA units are sent both; the one the unit does not know
+    // is a command error that the *CLS below wipes.
+    for (const command of this.profile.traceTypeCommands) await this.#write(command);
     await this.#write(':SWE:TIME:AUTO ON');
     await this.#write('*CLS');
     // one answered query proves the writes above were all taken in
@@ -265,22 +324,24 @@ export class SHA850A {
   }
 
   /**
-   * Ask `command` until the answer is `want`. The unit may be silent for a
-   * while as it changes mode, so an unanswered ask is tried again.
+   * Ask `command` until the answer is `want` (or one of them). The unit may be
+   * silent for a while as it changes mode, so an unanswered ask is tried again.
    */
   async #waitFor(command, want, timeoutMs) {
+    const wanted = [].concat(want);
     const deadline = Date.now() + timeoutMs;
     let last = 'no answer';
     for (;;) {
       try {
-        last = `"${await this.#query(command, Math.min(this.ioTimeoutMs, timeoutMs))}"`;
-        if (last.toUpperCase() === `"${want}"`) return;
+        const reply = await this.#query(command, Math.min(this.ioTimeoutMs, timeoutMs));
+        last = `"${reply}"`;
+        if (wanted.includes(reply.toUpperCase())) return;
       } catch (err) {
         last = err.message;
         if (!this.#link?.connected) throw err;
       }
       if (Date.now() >= deadline) {
-        throw new Error(`${command} never read ${want} (last: ${last})`);
+        throw new Error(`${command} never read ${wanted.join(' or ')} (last: ${last})`);
       }
       await new Promise((resolve) => setTimeout(resolve, 200));
     }
@@ -347,12 +408,14 @@ export class SHA850A {
 
   /** Returns the point count the instrument settled on. */
   async setPointCount(count) {
+    if (this.profile.fixedPointCount) return this.profile.fixedPointCount;
     const want = clamp(Math.round(count), MIN_POINT_COUNT, MAX_POINT_COUNT);
     await this.#write(`:SWE:POIN ${want}`);
     return this.getPointCount();
   }
 
   async getPointCount() {
+    if (this.profile.fixedPointCount) return this.profile.fixedPointCount;
     return Math.round(await this.#queryNumber(':SWE:POIN?'));
   }
 
@@ -362,7 +425,7 @@ export class SHA850A {
       await this.#write(':BWID:RES:AUTO ON');
     } else {
       await this.#write(':BWID:RES:AUTO OFF');
-      await this.#write(`:BWID:RES ${snapToLadder(hz, RBW_HZ)}`);
+      await this.#write(`:BWID:RES ${snapToLadder(hz, this.profile.rbwHz)}`);
     }
     return {
       rbwHz: await this.#queryNumber(':BWID:RES?'),
@@ -376,7 +439,7 @@ export class SHA850A {
       await this.#write(':BWID:VID:AUTO ON');
     } else {
       await this.#write(':BWID:VID:AUTO OFF');
-      await this.#write(`:BWID:VID ${snapToLadder(hz, VBW_HZ)}`);
+      await this.#write(`:BWID:VID ${snapToLadder(hz, this.profile.vbwHz)}`);
     }
     return {
       vbwHz: await this.#queryNumber(':BWID:VID?'),
@@ -385,7 +448,8 @@ export class SHA850A {
   }
 
   async setRefLevel(dbm) {
-    const value = clamp(Number(dbm), MIN_REF_LEVEL_DBM, MAX_REF_LEVEL_DBM);
+    const { minRefLevelDbm, maxRefLevelDbm } = this.profile;
+    const value = clamp(Number(dbm), minRefLevelDbm, maxRefLevelDbm);
     await this.#write(`:DISP:WIND:TRAC:Y:SCAL:RLEV ${value.toFixed(2)}`);
     return this.getRefLevel();
   }
@@ -399,8 +463,9 @@ export class SHA850A {
     if (value === 'auto' || value === null || value === undefined) {
       await this.#write(':POW:ATT:AUTO ON');
     } else {
-      const even = Math.round(Number(value) / ATTENUATION_STEP_DB) * ATTENUATION_STEP_DB;
-      const db = clamp(even || 0, MIN_ATTENUATION_DB, MAX_ATTENUATION_DB);
+      const { attenuationStepDb: step, maxAttenuationDb } = this.profile;
+      const stepped = Math.round(Number(value) / step) * step;
+      const db = clamp(stepped || 0, MIN_ATTENUATION_DB, maxAttenuationDb);
       await this.#write(':POW:ATT:AUTO OFF');
       await this.#write(`:POW:ATT ${db}`);
     }
