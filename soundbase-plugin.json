@@ -2,7 +2,7 @@
   "manifestVersion": 1,
   "id": "siglent-sha-sva-ssa",
   "name": "Siglent Spectrum Analyzers",
-  "version": "0.1.2",
+  "version": "0.1.3",
   "license": "MIT",
   "platforms": [
     "darwin-arm64",

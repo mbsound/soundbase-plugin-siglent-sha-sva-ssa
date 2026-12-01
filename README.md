@@ -82,7 +82,7 @@ Siglent driver installed separately.
 
 1. Quit SoundBase Desktop.
 2. Open the [GitHub Releases page](https://github.com/mbsound/soundbase-plugin-siglent-sha-sva-ssa/releases/latest)
-   and download `siglent-sha-sva-ssa-0.1.2.zip` from **Assets**. Do not use the
+   and download `siglent-sha-sva-ssa-0.1.3.zip` from **Assets**. Do not use the
    automatically generated **Source code** archives: they do not include the
    dependencies needed to run the plugin.
 3. Extract the zip. It contains a `siglent-sha-sva-ssa-pack` folder; rename that
@@ -136,7 +136,10 @@ When SoundBase starts a scan the plugin sets the analyzer sweeping
 continuously, and it sweeps on its own until SoundBase stops the scan, when
 the analyzer stops sweeping too. In between, the plugin reads the trace about
 once per sweep. After a settings change it restarts the sweep and waits one
-sweep time, so no trace mixes old and new settings. Removing the device turns
+sweep time, so no trace mixes old and new settings. A request that repeats
+the settings applied in the last five seconds is answered without sending
+anything, so SoundBase re-sending its configuration does not restart the
+sweep. Removing the device turns
 sweeping back on, so the unit is live for whoever picks it up.
 
 What SoundBase can set: start/stop frequency, RBW and VBW (1-3-10 steps, or
@@ -153,8 +156,8 @@ follows the analyzer:
 | Reference level | -170 to +23 dBm | -100 to +30 dBm |
 | Attenuator | 0 to 50 dB, 2 dB steps | 0 to 51 dB, 1 dB steps |
 
-On the second group, whatever point count SoundBase asks for comes back as
-751. Siglent's own documents disagree on some of these limits from one
+On the second group SoundBase is told the analyzer sets its own point count,
+so it offers no points control; whatever count is sent comes back as 751. Siglent's own documents disagree on some of these limits from one
 revision to the next, so the plugin sends the request and reports back what
 the analyzer says it settled on.
 
@@ -186,8 +189,9 @@ or noted in the header of `driver/sha850a.js`.
 3. **Reply formats.** Any "answered ..., not a number" error names the query
    and the exact reply; that is all that is needed to fix the parsing.
 4. **A command the unit does not know.** A query shows as a timeout that names
-   the command. A setting shows as a log line saying the analyzer flagged a
-   setting (read from `*ESR?`). One is expected to be harmlessly rejected on
+   the command. A setting shows as a log line naming it, for example "the
+   analyzer refused: sweep rule" (read from `*ESR?` after each setting, and
+   written once, not on every apply). One is expected to be harmlessly rejected on
    opening on the SHA850A, SHA860A and SSA5000A: the plugin sends both
    `:TRAC1:MODE` and `:TRAC1:TYPE`. The other families are sent `:TRAC1:MODE`
    only.

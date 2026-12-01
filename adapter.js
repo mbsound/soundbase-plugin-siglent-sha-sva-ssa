@@ -49,6 +49,8 @@ const DEFAULT_POINT_COUNT = 1001;
 const SWEEP_OVERHEAD_MS = 400;
 /** Never ask for the trace more often than this, however fast the sweep. */
 const MIN_TRACE_INTERVAL_MS = 50;
+/** How long an identical request is answered without re-sending it to the analyzer. */
+const REPEAT_WINDOW_MS = 5_000;
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
 /** A spread of settings the attenuator can actually take: 2 dB steps on the SHA, 1 dB on the SVA. */
@@ -110,6 +112,12 @@ class SHA850AAdapter {
     this.effective = null;
     this.sweepTimeMs = 0;
     this.traceNotBefore = 0;
+    /** the last request really applied, and when, so an immediate repeat can be skipped */
+    this.appliedRequest = null;
+    this.appliedAt = 0;
+    this.repeatLogged = false;
+    /** the refusals last written to the log, so the same line is not repeated every apply */
+    this.refusedLogged = '';
     this.sweeping = false;
     this.lock = Promise.resolve();
     /** assigned by the shell */
@@ -159,6 +167,7 @@ class SHA850AAdapter {
       );
     }
     this.instrument = instrument;
+    this.appliedRequest = null; // a freshly opened analyzer has had nothing applied
     try {
       await instrument.prepare();
     } catch (err) {
@@ -181,6 +190,9 @@ class SHA850AAdapter {
         vbwHz: [...profile.vbwHz],
         minRefLevelDbm: profile.minRefLevelDbm,
         maxRefLevelDbm: profile.maxRefLevelDbm,
+        // 751 points and no way to change it: SoundBase then offers no
+        // point-count control for this analyzer (contract: autoPointCount)
+        ...(profile.fixedPointCount ? { autoPointCount: true } : {}),
         controls: [
           {
             id: 'detector',
@@ -251,13 +263,53 @@ class SHA850AAdapter {
   }
 
   applyConfig(cfg = {}) {
-    return this.exclusive(() => this.#applyConfig(cfg));
+    return this.exclusive(() => {
+      // SoundBase sends the same configuration several times over when a
+      // device is added or a scan starts. Each real apply is a few dozen
+      // commands and a sweep restart, which shows as a stutter in the trace.
+      // A request identical to the one just applied is answered from what the
+      // analyzer already reported. Only for a short while: after that the same
+      // request is applied again, so re-sending settings still puts right an
+      // analyzer someone has changed from its front panel.
+      const request = stableKey(cfg);
+      if (
+        this.effective &&
+        request === this.appliedRequest &&
+        Date.now() - this.appliedAt < REPEAT_WINDOW_MS
+      ) {
+        if (!this.repeatLogged) {
+          this.repeatLogged = true;
+          console.log(`[net:${this.host}] the same settings were requested again; nothing was sent to the analyzer`);
+        }
+        return publicConfig(this.effective);
+      }
+      return this.#applyConfig(cfg).then((applied) => {
+        this.appliedRequest = request;
+        this.appliedAt = Date.now();
+        this.repeatLogged = false;
+        return applied;
+      });
+    });
   }
 
   async #applyConfig(cfg) {
     const instrument = this.#requireInstrument();
     const previous = this.effective ?? { controls: {} };
     const effective = { controls: { ...previous.controls }, resolved: {} };
+
+    // After each setting, ask the analyzer whether it took it (the LabVIEW
+    // driver's Error Query, *ESR?), so the log can name the one it refused
+    // rather than only say that something was. The first check catches
+    // anything flagged since the last apply, which while scanning can only be
+    // the sweep restart or a trace read.
+    const refused = [];
+    const check = async (what) => {
+      const events = await instrument.readEventStatus();
+      if (events !== null && events & 0x30) {
+        refused.push(`${what} (${events & 0x20 ? 'not understood' : 'not applied'}, event status ${events})`);
+      }
+    };
+    await check(this.sweeping ? 'restarting the sweep or reading the trace' : 'a command sent before these settings');
 
     // -- frequency range
     if (isNum(cfg.startHz) || isNum(cfg.stopHz) || !isNum(previous.startHz)) {
@@ -271,6 +323,7 @@ class SHA850AAdapter {
       );
       effective.startHz = range.startHz;
       effective.stopHz = range.stopHz;
+      await check('frequency range');
     } else {
       effective.startHz = previous.startHz;
       effective.stopHz = previous.stopHz;
@@ -283,6 +336,7 @@ class SHA850AAdapter {
         ? (effective.stopHz - effective.startHz) / cfg.stepHz + 1
         : (previous.pointCount ?? DEFAULT_POINT_COUNT);
     effective.pointCount = await instrument.setPointCount(wantedPoints);
+    await check('sweep points');
     if (!(effective.pointCount >= 2)) {
       throw new Error(`The analyzer reported an invalid sweep point count: ${effective.pointCount}`);
     }
@@ -291,6 +345,7 @@ class SHA850AAdapter {
     // a delta, so a missing value is "the analyzer's choice", reported under
     // `resolved`; a manual value is echoed as the instrument snapped it.
     const rbw = await instrument.setRbw(isNum(cfg.rbwHz) ? cfg.rbwHz : null);
+    await check('RBW');
     if (rbw.auto) effective.resolved.rbwHz = rbw.rbwHz;
     else effective.rbwHz = rbw.rbwHz;
 
@@ -302,6 +357,7 @@ class SHA850AAdapter {
       if (wantedVbw !== null && !Number.isFinite(wantedVbw)) wantedVbw = null;
     }
     const vbw = await instrument.setVbw(wantedVbw);
+    await check('VBW');
     effective.resolved.vbwHz = vbw.vbwHz;
     if (!vbw.auto) effective.vbwHz = vbw.vbwHz;
     effective.controls.vbwHz = vbw.auto ? 'auto' : String(vbw.vbwHz);
@@ -316,6 +372,7 @@ class SHA850AAdapter {
       : previous.refLevelDbm === undefined
         ? await instrument.setRefLevel(DEFAULT_REF_LEVEL_DBM)
         : await instrument.getRefLevel();
+    await check('reference level');
     effective.refLevelDbm = refLevel;
     effective.resolved.refLevelDbm = refLevel;
     effective.controls.refLevelDbm = refLevel;
@@ -328,6 +385,8 @@ class SHA850AAdapter {
       );
     }
 
+    await check('detector');
+
     // preamp before attenuation: auto attenuation may re-couple when the
     // preamp changes, so the attenuator is read back last. No explicit choice
     // means on; 'off', false or 'false' mean off. Read back rather than trust
@@ -337,6 +396,7 @@ class SHA850AAdapter {
     let preampOn = await instrument.getPreamp();
     if (preampWanted !== preampOn) preampOn = await instrument.setPreamp(preampWanted);
     effective.controls.preamp = preampOn ? 'on' : 'off';
+    await check('preamp');
     this.preampRefused = preampWanted && !preampOn;
 
     if (controls.attenuation !== undefined || previous.controls.attenuation === undefined) {
@@ -347,21 +407,28 @@ class SHA850AAdapter {
       effective.controls.attenuation = atten.auto ? 'auto' : String(atten.db);
     }
     effective.resolved.attenuationDb = (await instrument.getAttenuation()).db;
+    await check('attenuation');
 
     if (controls.sweepRule !== undefined || previous.controls.sweepRule === undefined) {
       const want = SWEEP_RULES.includes(controls.sweepRule) ? controls.sweepRule : 'normal';
       effective.controls.sweepRule = await instrument.setSweepRule(want);
     }
 
+    await check('sweep rule');
+
     // -- what this costs per sweep, so the host's stall watchdog can wait
     this.sweepTimeMs = await instrument.getSweepTimeMs();
     effective.resolved.sweepTimeMs = this.sweepTimeMs + SWEEP_OVERHEAD_MS;
 
-    // did the analyzer take every command? (the LabVIEW driver's Error Query)
-    const events = await instrument.readEventStatus();
-    if (events !== null && events & 0x30) {
+    await check('sweep time');
+    // say which settings the analyzer refused, once, and again only if that changes
+    const refusedNow = refused.join('; ');
+    if (refusedNow !== this.refusedLogged) {
+      this.refusedLogged = refusedNow;
       console.log(
-        `[net:${this.host}] the analyzer flagged a setting it ${events & 0x20 ? 'did not understand' : 'could not apply'} (event status ${events}); the values above are what it reports`
+        refusedNow
+          ? `[net:${this.host}] the analyzer refused: ${refusedNow}. The values below are what it reports.`
+          : `[net:${this.host}] the analyzer now accepts every setting`
       );
     }
 
@@ -500,6 +567,19 @@ class SHA850AAdapter {
 
 function deviceProductMismatch(product, model) {
   return Boolean(product && product !== productFor(model));
+}
+
+/** A request as text, the same whatever order its fields came in. */
+function stableKey(value) {
+  if (Array.isArray(value)) return `[${value.map(stableKey).join(',')}]`;
+  if (value && typeof value === 'object') {
+    return `{${Object.keys(value)
+      .filter((k) => value[k] !== undefined)
+      .sort()
+      .map((k) => `${JSON.stringify(k)}:${stableKey(value[k])}`)
+      .join(',')}}`;
+  }
+  return JSON.stringify(value) ?? 'null';
 }
 
 function publicConfig(effective) {

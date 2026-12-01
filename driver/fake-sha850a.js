@@ -77,6 +77,8 @@ export async function startFakeSHA850A({
     sweepDelayMs,
     /** standard event register: bit 5 (32) is set by an unknown command */
     esr: 0,
+    /** canonical headers (e.g. 'SWE:SPE') this unit answers with an execution error */
+    refuses: [],
     opcQueries: 0,
     restartCount: 0,
     /** when the sweep restarted by the last :INIT will be complete */
@@ -351,6 +353,11 @@ async function execute(raw, state) {
   const arg = space < 0 ? '' : raw.slice(space + 1).trim();
   const isQuery = head.endsWith('?');
   const key = canonical(isQuery ? head.slice(0, -1) : head);
+  // a test can name settings this unit will not carry out: flagged, not applied
+  if (!isQuery && state.refuses.includes(key)) {
+    state.esr |= 0x10;
+    return undefined;
+  }
   const max = state.maxFrequencyHz;
 
   switch (key) {

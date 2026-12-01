@@ -152,6 +152,77 @@ for (const [model, product, maximum, connection] of [
   });
 }
 
+test('the log names the setting an analyzer refuses, once, and says when it clears', async () => {
+  // as seen on a real SVA1015X (firmware 3.2.2.5.1R1): every apply came back
+  // with event status 16 and nothing in the log said which setting caused it
+  const fake = await startFakeSHA850A({ family: 'SVA', identity: 'Siglent Technologies,SVA1015X,1,3.2.2.5.1R1', maxFrequencyHz: 1.5e9 });
+  fake.state.refuses = ['SWE:SPE'];
+  const adapter = createSpectrumAnalyzerAdapter({ product: PRODUCT_SVA1015X, config: { host: HOST, port: fake.port, connection: 'socket' } });
+  const lines = [];
+  const original = console.log;
+  console.log = (line) => lines.push(String(line));
+  try {
+    await adapter.open();
+    const applied = await adapter.applyConfig({ startHz: START_HZ, stopHz: STOP_HZ });
+    assert.equal(applied.controls.sweepRule, 'normal', 'the readback is still echoed');
+    await adapter.applyConfig({ startHz: START_HZ, stopHz: STOP_HZ });
+    await adapter.applyConfig({ startHz: START_HZ, stopHz: STOP_HZ + 1_000_000 });
+    const refusals = lines.filter((l) => /the analyzer refused/.test(l));
+    assert.equal(refusals.length, 1, 'said once, not on every apply');
+    assert.match(refusals[0], /sweep rule \(not applied, event status 16\)/);
+    assert.doesNotMatch(refusals[0], /frequency range|RBW|VBW|reference level|detector|preamp|attenuation/);
+
+    fake.state.refuses = [];
+    await adapter.applyConfig({ controls: { sweepRule: 'accuracy' } });
+    assert.ok(lines.some((l) => /now accepts every setting/.test(l)));
+  } finally {
+    console.log = original;
+    await adapter.close();
+    await fake.close();
+  }
+});
+
+test('a request repeating the settings just applied sends nothing to the analyzer', async () => {
+  // SoundBase sent the same configuration five and nine times in a row to a
+  // real SVA1015X; each one restarted the sweep
+  const fake = await startFakeSHA850A({ family: 'SVA', identity: 'Siglent Technologies,SVA1015X,1,3.2.2.5.1R1', maxFrequencyHz: 1.5e9 });
+  const adapter = createSpectrumAnalyzerAdapter({ product: PRODUCT_SVA1015X, config: { host: HOST, port: fake.port, connection: 'socket' } });
+  const settle = () => new Promise((r) => setTimeout(r, 60));
+  try {
+    await adapter.open();
+    const cfg = { startHz: START_HZ, stopHz: STOP_HZ, controls: { preamp: 'off', detector: 'POS' } };
+    const first = await adapter.applyConfig(cfg);
+    await new Promise((resolve, reject) => {
+      const timer = setTimeout(() => reject(new Error('No sweep received')), 5_000);
+      adapter.startSweep(() => { clearTimeout(timer); resolve(); }).catch(reject);
+    });
+    await settle();
+    const restarts = fake.state.restartCount;
+    const sent = () => fake.state.commandLog.filter((c) => !/^:TRAC\? 1$/i.test(c)).length;
+    const before = sent();
+
+    // the same request, with its fields in another order, four more times
+    for (let i = 0; i < 4; i++) {
+      const again = await adapter.applyConfig({ controls: { detector: 'POS', preamp: 'off' }, stopHz: STOP_HZ, startHz: START_HZ });
+      assert.deepEqual(again, first);
+    }
+    await settle();
+    assert.equal(sent(), before, 'no commands beyond trace reads');
+    assert.equal(fake.state.restartCount, restarts, 'the sweep was not restarted');
+
+    // a real change is still applied
+    const changed = await adapter.applyConfig({ ...cfg, stopHz: STOP_HZ + 20_000_000 });
+    assert.equal(changed.stopHz, STOP_HZ + 20_000_000);
+    await settle(); // the restart is an unacknowledged socket write
+    assert.equal(fake.state.restartCount, restarts + 1);
+    assert.ok(sent() > before);
+    await adapter.stopSweep();
+  } finally {
+    await adapter.close();
+    await fake.close();
+  }
+});
+
 // --- every model in the driver's table, by platform ---------------------------
 
 test('the manifest declares exactly the models in the driver table', () => {
@@ -219,6 +290,7 @@ for (const [reported, name, maximum, maxBw] of BENCH_MODELS) {
       assert.equal(opened.capabilities.maxFrequencyHz, maximum);
       assert.equal(Math.max(...opened.capabilities.rbwHz), maxBw);
       assert.equal(opened.capabilities.maxRefLevelDbm, 30);
+      assert.equal(opened.capabilities.autoPointCount, true, 'SoundBase hides the points control');
       assert.equal(fake.state.traceType, 'WRIT');
       assert.equal(fake.state.esr, 0);
       const applied = await adapter.applyConfig({
@@ -271,6 +343,7 @@ for (const [model, maximum] of [
       assert.equal(opened.capabilities.maxFrequencyHz, maximum);
       assert.equal(Math.max(...opened.capabilities.rbwHz), 10_000_000);
       assert.equal(opened.capabilities.minRefLevelDbm, -170);
+      assert.equal(opened.capabilities.autoPointCount, undefined, 'points are settable here');
       const applied = await adapter.applyConfig({
         startHz: 5_000_000_000,
         stopHz: 40_000_000_000,
