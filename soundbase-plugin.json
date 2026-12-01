@@ -1,8 +1,8 @@
 {
   "manifestVersion": 1,
-  "id": "siglent-sha850a",
+  "id": "siglent-sha-sva",
   "name": "Siglent SHA850A / SHA860A / SVA1000X",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "license": "MIT",
   "platforms": [
     "darwin-arm64",
@@ -34,7 +34,7 @@
   },
   "products": [
     {
-      "deviceTypeId": "plugin:siglent-sha850a/sha852a",
+      "deviceTypeId": "plugin:siglent-sha-sva/sha852a",
       "manufacturer": {
         "id": "siglent",
         "name": "Siglent"
@@ -56,7 +56,7 @@
       }
     },
     {
-      "deviceTypeId": "plugin:siglent-sha850a/sha851a",
+      "deviceTypeId": "plugin:siglent-sha-sva/sha851a",
       "manufacturer": {
         "id": "siglent",
         "name": "Siglent"
@@ -78,7 +78,7 @@
       }
     },
     {
-      "deviceTypeId": "plugin:siglent-sha850a/sha861a",
+      "deviceTypeId": "plugin:siglent-sha-sva/sha861a",
       "manufacturer": {
         "id": "siglent",
         "name": "Siglent"
@@ -100,7 +100,7 @@
       }
     },
     {
-      "deviceTypeId": "plugin:siglent-sha850a/sha862a",
+      "deviceTypeId": "plugin:siglent-sha-sva/sha862a",
       "manufacturer": {
         "id": "siglent",
         "name": "Siglent"
@@ -122,7 +122,7 @@
       }
     },
     {
-      "deviceTypeId": "plugin:siglent-sha850a/sva1015x",
+      "deviceTypeId": "plugin:siglent-sha-sva/sva1015x",
       "manufacturer": {
         "id": "siglent",
         "name": "Siglent"
@@ -144,7 +144,7 @@
       }
     },
     {
-      "deviceTypeId": "plugin:siglent-sha850a/sva1032x",
+      "deviceTypeId": "plugin:siglent-sha-sva/sva1032x",
       "manufacturer": {
         "id": "siglent",
         "name": "Siglent"
@@ -166,7 +166,7 @@
       }
     },
     {
-      "deviceTypeId": "plugin:siglent-sha850a/sva1075x",
+      "deviceTypeId": "plugin:siglent-sha-sva/sva1075x",
       "manufacturer": {
         "id": "siglent",
         "name": "Siglent"

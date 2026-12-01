@@ -1,6 +1,6 @@
 {
-  "name": "soundbase-plugin-siglent-sha850a",
-  "version": "0.1.0",
+  "name": "soundbase-plugin-siglent-sha-sva",
+  "version": "0.1.1",
   "description": "SoundBase plugin for Siglent SHA850A / SHA860A handheld analyzers and SVA1000X bench analyzers over LAN (SCPI socket or VXI-11).",
   "license": "MIT",
   "type": "module",

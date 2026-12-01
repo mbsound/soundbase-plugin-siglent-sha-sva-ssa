@@ -49,7 +49,7 @@ test('a child plugin boots, opens a configured analyzer, and serves a sweep', { 
   };
   const id = `net:127.0.0.1:${fake.port}`;
   const path = `/devices/${encodeURIComponent(id)}`;
-  await api('POST', '/devices', { id, product: 'plugin:siglent-sha850a/sha852a', config: { host: '127.0.0.1', port: fake.port, connection: 'socket' } });
+  await api('POST', '/devices', { id, product: 'plugin:siglent-sha-sva/sha852a', config: { host: '127.0.0.1', port: fake.port, connection: 'socket' } });
   const applied = await api('POST', `${path}/configuration`, { startHz: 470_000_000, stopHz: 616_000_000, pointCount: 401, rbwHz: 100_000 });
   await api('POST', `${path}/sweep/start`);
   const trace = await api('GET', `${path}/trace`);

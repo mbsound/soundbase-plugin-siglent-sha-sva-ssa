@@ -59,11 +59,11 @@ Siglent driver installed separately.
 
 1. Quit SoundBase Desktop.
 2. Open the [GitHub Releases page](https://github.com/mbsound/soundbase-plugin-siglent-sha-sva/releases/latest)
-   and download `siglent-sha850a-0.1.0.zip` from **Assets**. Do not use the
+   and download `siglent-sha-sva-0.1.1.zip` from **Assets**. Do not use the
    automatically generated **Source code** archives: they do not include the
    dependencies needed to run the plugin.
-3. Extract the zip. It contains a `siglent-sha850a-pack` folder; rename that
-   folder to `siglent-sha850a`.
+3. Extract the zip. It contains a `siglent-sha-sva-pack` folder; rename that
+   folder to `siglent-sha-sva`.
 4. Place the folder in the SoundBase Desktop plugins directory:
    - **macOS:** `~/Library/Application Support/SoundBase Desktop/plugins/`
      (in Finder, use **Go > Go to Folder** and paste the path).
@@ -71,16 +71,22 @@ Siglent driver installed separately.
      (paste the path into File Explorer's address bar).
 
    Create the `plugins` directory if necessary. The resulting path must end in
-   `plugins/siglent-sha850a/soundbase-plugin.json`; `main.js` and
-   `node_modules` must be in that same `siglent-sha850a` folder. If another
+   `plugins/siglent-sha-sva/soundbase-plugin.json`; `main.js` and
+   `node_modules` must be in that same `siglent-sha-sva` folder. If another
    copy of this plugin is already installed, keep only one copy. Back up an
    existing folder before replacing it.
+
+   **Upgrading from 0.1.0:** the plugin id changed from `siglent-sha850a` to
+   `siglent-sha-sva` in 0.1.1. Remove the old `siglent-sha850a` folder, and
+   add your analyzer again in any project that used it: SoundBase stores the
+   plugin id with each device, so devices added under 0.1.0 are not carried
+   over.
 5. Start SoundBase Desktop. Open **Settings > Plugins**, find **Siglent
    SHA850A / SHA860A / SVA1000X**, and enable it if needed. Its log is available there
    if it does not start.
 
 To remove the test installation, quit SoundBase Desktop and remove the
-`siglent-sha850a` folder from the plugins directory.
+`siglent-sha-sva` folder from the plugins directory.
 
 ## Connect and test a real analyzer
 

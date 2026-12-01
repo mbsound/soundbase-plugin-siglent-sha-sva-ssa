@@ -21,13 +21,13 @@ import {
   SWEEP_RULES,
 } from './driver/sha850a.js';
 
-export const PRODUCT = 'plugin:siglent-sha850a/sha852a';
-export const PRODUCT_SHA851A = 'plugin:siglent-sha850a/sha851a';
-export const PRODUCT_SHA861A = 'plugin:siglent-sha850a/sha861a';
-export const PRODUCT_SHA862A = 'plugin:siglent-sha850a/sha862a';
-export const PRODUCT_SVA1015X = 'plugin:siglent-sha850a/sva1015x';
-export const PRODUCT_SVA1032X = 'plugin:siglent-sha850a/sva1032x';
-export const PRODUCT_SVA1075X = 'plugin:siglent-sha850a/sva1075x';
+export const PRODUCT = 'plugin:siglent-sha-sva/sha852a';
+export const PRODUCT_SHA851A = 'plugin:siglent-sha-sva/sha851a';
+export const PRODUCT_SHA861A = 'plugin:siglent-sha-sva/sha861a';
+export const PRODUCT_SHA862A = 'plugin:siglent-sha-sva/sha862a';
+export const PRODUCT_SVA1015X = 'plugin:siglent-sha-sva/sva1015x';
+export const PRODUCT_SVA1032X = 'plugin:siglent-sha-sva/sva1032x';
+export const PRODUCT_SVA1075X = 'plugin:siglent-sha-sva/sva1075x';
 
 const PRODUCTS = {
   SHA851A: PRODUCT_SHA851A,
