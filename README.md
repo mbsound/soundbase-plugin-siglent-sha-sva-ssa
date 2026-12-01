@@ -12,6 +12,23 @@ become the trace on the plot, and SoundBase coordinates against them.
 > its limits come from Siglent's programming guide (PG0703P_E02B). It is tested against a fake instrument. The first session with a real
 > unit is the real test; the checklist at the bottom says what to look for.
 
+## Supported models
+
+| Family | Model | Frequency range |
+|---|---|---|
+| SHA850A handheld | SHA851A | 9 kHz to 3.6 GHz |
+| SHA850A handheld | SHA852A | 9 kHz to 7.5 GHz |
+| SHA860A handheld | SHA861A | 9 kHz to 3.6 GHz |
+| SHA860A handheld | SHA862A | 9 kHz to 7.5 GHz |
+| SVA1000X bench | SVA1015X | 9 kHz to 1.5 GHz |
+| SVA1000X bench | SVA1032X | 9 kHz to 3.2 GHz |
+| SVA1000X bench | SVA1075X | 9 kHz to 7.5 GHz |
+
+Each is used as a spectrum analyzer only. The VNA, cable-test and modulation
+modes these units also have are not used; the plugin switches the analyzer to
+spectrum analyzer mode when it opens it. Other Siglent analyzers (SSA3000X,
+SSA3000X Plus, SSA5000A) are not supported and are not offered by discovery.
+
 ## How it talks to the analyzer
 
 The manual (section 9.2.2) offers two things on the LAN port, and the plugin
@@ -41,7 +58,7 @@ its JavaScript dependencies; you do not need Node.js, npm, NI-VISA, or a
 Siglent driver installed separately.
 
 1. Quit SoundBase Desktop.
-2. Open the [GitHub Releases page](https://github.com/mbsound/soundbase-plugin-siglent-sha/releases/latest)
+2. Open the [GitHub Releases page](https://github.com/mbsound/soundbase-plugin-siglent-sha-sva/releases/latest)
    and download `siglent-sha850a-0.1.0.zip` from **Assets**. Do not use the
    automatically generated **Source code** archives: they do not include the
    dependencies needed to run the plugin.
@@ -59,7 +76,7 @@ Siglent driver installed separately.
    copy of this plugin is already installed, keep only one copy. Back up an
    existing folder before replacing it.
 5. Start SoundBase Desktop. Open **Settings > Plugins**, find **Siglent
-   SHA850A / SHA860A**, and enable it if needed. Its log is available there
+   SHA850A / SHA860A / SVA1000X**, and enable it if needed. Its log is available there
    if it does not start.
 
 To remove the test installation, quit SoundBase Desktop and remove the
