@@ -50,7 +50,7 @@ const SWEEP_OVERHEAD_MS = 400;
 /** Never ask for the trace more often than this, however fast the sweep. */
 const MIN_TRACE_INTERVAL_MS = 50;
 /** How long an identical request is answered without re-sending it to the analyzer. */
-const REPEAT_WINDOW_MS = 5_000;
+const REPEAT_WINDOW_MS = 30_000;
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
 /** A spread of settings the attenuator can actually take: 2 dB steps on the SHA, 1 dB on the SVA. */
@@ -112,10 +112,12 @@ class SHA850AAdapter {
     this.effective = null;
     this.sweepTimeMs = 0;
     this.traceNotBefore = 0;
-    /** the last request really applied, and when, so an immediate repeat can be skipped */
-    this.appliedRequest = null;
+    /** every request known to produce the present settings, and when one was last really applied */
+    this.sameResult = new Set();
+    this.resultKey = null;
     this.appliedAt = 0;
-    this.repeatLogged = false;
+    this.repeatsSkipped = 0;
+    this.requestLogged = null;
     /** the refusals last written to the log, so the same line is not repeated every apply */
     this.refusedLogged = '';
     this.sweeping = false;
@@ -167,7 +169,8 @@ class SHA850AAdapter {
       );
     }
     this.instrument = instrument;
-    this.appliedRequest = null; // a freshly opened analyzer has had nothing applied
+    this.sameResult = new Set(); // a freshly opened analyzer has had nothing applied
+    this.resultKey = null;
     try {
       await instrument.prepare();
     } catch (err) {
@@ -263,32 +266,46 @@ class SHA850AAdapter {
   }
 
   applyConfig(cfg = {}) {
-    return this.exclusive(() => {
-      // SoundBase sends the same configuration several times over when a
-      // device is added or a scan starts. Each real apply is a few dozen
-      // commands and a sweep restart, which shows as a stutter in the trace.
-      // A request identical to the one just applied is answered from what the
-      // analyzer already reported. Only for a short while: after that the same
-      // request is applied again, so re-sending settings still puts right an
-      // analyzer someone has changed from its front panel.
+    return this.exclusive(async () => {
+      // SoundBase re-sends its configuration many times over, and (seen on a
+      // real SVA1015X at spans over 150 MHz) keeps alternating between two
+      // differently worded requests that leave the analyzer exactly as it
+      // was. Each real apply is a few dozen commands, so:
+      //  - a request already known to produce the present settings is
+      //    answered from them, with nothing sent, for a while;
+      //  - a request that turns out to change nothing does not restart the
+      //    sweep (see #applyConfig), and is remembered as such.
+      // After REPEAT_WINDOW_MS the request is really applied again, so
+      // re-sending settings still puts right an analyzer someone has changed
+      // from its front panel.
       const request = stableKey(cfg);
       if (
         this.effective &&
-        request === this.appliedRequest &&
+        this.sameResult.has(request) &&
         Date.now() - this.appliedAt < REPEAT_WINDOW_MS
       ) {
-        if (!this.repeatLogged) {
-          this.repeatLogged = true;
-          console.log(`[net:${this.host}] the same settings were requested again; nothing was sent to the analyzer`);
-        }
+        this.repeatsSkipped += 1;
         return publicConfig(this.effective);
       }
-      return this.#applyConfig(cfg).then((applied) => {
-        this.appliedRequest = request;
-        this.appliedAt = Date.now();
-        this.repeatLogged = false;
-        return applied;
-      });
+      if (this.repeatsSkipped) {
+        console.log(
+          `[net:${this.host}] ${this.repeatsSkipped} repeated request(s) for the same settings were answered without sending anything`
+        );
+        this.repeatsSkipped = 0;
+      }
+      if (request !== this.requestLogged) {
+        this.requestLogged = request;
+        console.log(`[net:${this.host}] requested ${request}`);
+      }
+      const applied = await this.#applyConfig(cfg);
+      const result = stableKey(applied);
+      if (result !== this.resultKey) {
+        this.resultKey = result;
+        this.sameResult = new Set();
+      }
+      this.sameResult.add(request);
+      this.appliedAt = Date.now();
+      return applied;
     });
   }
 
@@ -319,7 +336,8 @@ class SHA850AAdapter {
           : await instrument.getFrequencyRange();
       const range = await instrument.setFrequencyRange(
         isNum(cfg.startHz) ? cfg.startHz : current.startHz,
-        isNum(cfg.stopHz) ? cfg.stopHz : current.stopHz
+        isNum(cfg.stopHz) ? cfg.stopHz : current.stopHz,
+        { check }
       );
       effective.startHz = range.startHz;
       effective.stopHz = range.stopHz;
@@ -435,8 +453,14 @@ class SHA850AAdapter {
     // The analyzer keeps sweeping throughout. Start a fresh sweep and hold the
     // next trace until it has had time to finish, so no trace mixes old and
     // new settings.
-    if (this.sweeping) await instrument.restartSweep();
-    this.traceNotBefore = Date.now() + this.sweepTimeMs;
+    // ...but only if something changed. Re-applying what the analyzer already
+    // has leaves its sweep, and the traces being read from it, alone.
+    const changed =
+      !this.effective || stableKey(publicConfig(effective)) !== stableKey(publicConfig(this.effective));
+    if (changed) {
+      if (this.sweeping) await instrument.restartSweep();
+      this.traceNotBefore = Date.now() + this.sweepTimeMs;
+    }
 
     this.effective = effective;
     this.#reportWarnings();
@@ -448,7 +472,8 @@ class SHA850AAdapter {
         `ref=${effective.refLevelDbm} dBm det=${effective.controls.detector} ` +
         `atten=${effective.controls.attenuation}(${effective.resolved.attenuationDb} dB) ` +
         `preamp=${effective.controls.preamp} rule=${effective.controls.sweepRule} ` +
-        `sweepTime=${this.sweepTimeMs} ms`
+        `sweepTime=${this.sweepTimeMs} ms` +
+        (changed ? '' : ' (nothing changed; sweep left running)')
     );
     return publicConfig(effective);
   }

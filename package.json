@@ -1,6 +1,6 @@
 {
   "name": "soundbase-plugin-siglent-sha-sva-ssa",
-  "version": "0.1.3",
+  "version": "0.1.4",
   "description": "SoundBase plugin for Siglent spectrum analyzers over LAN (SCPI socket or VXI-11): SHA850A, SHA860A, SSA5000A, SSA3000X, SSA3000X Plus, SSA3000X-R and SVA1000X.",
   "license": "MIT",
   "type": "module",

@@ -82,7 +82,7 @@ Siglent driver installed separately.
 
 1. Quit SoundBase Desktop.
 2. Open the [GitHub Releases page](https://github.com/mbsound/soundbase-plugin-siglent-sha-sva-ssa/releases/latest)
-   and download `siglent-sha-sva-ssa-0.1.3.zip` from **Assets**. Do not use the
+   and download `siglent-sha-sva-ssa-0.1.4.zip` from **Assets**. Do not use the
    automatically generated **Source code** archives: they do not include the
    dependencies needed to run the plugin.
 3. Extract the zip. It contains a `siglent-sha-sva-ssa-pack` folder; rename that
@@ -136,10 +136,11 @@ When SoundBase starts a scan the plugin sets the analyzer sweeping
 continuously, and it sweeps on its own until SoundBase stops the scan, when
 the analyzer stops sweeping too. In between, the plugin reads the trace about
 once per sweep. After a settings change it restarts the sweep and waits one
-sweep time, so no trace mixes old and new settings. A request that repeats
-the settings applied in the last five seconds is answered without sending
-anything, so SoundBase re-sending its configuration does not restart the
-sweep. Removing the device turns
+sweep time, so no trace mixes old and new settings. SoundBase re-sends its
+configuration often, sometimes in more than one wording. A request already
+known to leave the analyzer as it is gets answered without sending anything
+(for 30 seconds at a time), and an apply that changes nothing does not
+restart the sweep. Removing the device turns
 sweeping back on, so the unit is live for whoever picks it up.
 
 What SoundBase can set: start/stop frequency, RBW and VBW (1-3-10 steps, or

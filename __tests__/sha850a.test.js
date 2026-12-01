@@ -223,6 +223,82 @@ test('a request repeating the settings just applied sends nothing to the analyze
   }
 });
 
+test('two differently worded requests for the same settings stop disturbing the sweep', async () => {
+  // a real SVA1015X at a span over 150 MHz: SoundBase kept alternating between
+  // two requests that both came back as the same 751-point sweep, and the
+  // trace stuttered
+  const fake = await startFakeSHA850A({ family: 'SVA', identity: 'Siglent Technologies,SVA1015X,1,3.2.2.5.1R1', maxFrequencyHz: 1.5e9 });
+  const adapter = createSpectrumAnalyzerAdapter({ product: PRODUCT_SVA1015X, config: { host: HOST, port: fake.port, connection: 'socket' } });
+  const settle = () => new Promise((r) => setTimeout(r, 60));
+  const sent = () => fake.state.commandLog.filter((c) => !/^:TRAC\? 1$/i.test(c)).length;
+  try {
+    await adapter.open();
+    const byStep = { startHz: 470e6, stopHz: 636e6, pointCount: 831, stepHz: 200_000 };
+    const byCount = { startHz: 470e6, stopHz: 636e6, pointCount: 751 };
+    const first = await adapter.applyConfig(byStep);
+    assert.equal(first.pointCount, 751);
+    await new Promise((resolve, reject) => {
+      const timer = setTimeout(() => reject(new Error('No sweep received')), 5_000);
+      adapter.startSweep(() => { clearTimeout(timer); resolve(); }).catch(reject);
+    });
+    await settle();
+    const restarts = fake.state.restartCount;
+
+    // the other wording is new, so it is really applied, but it changes
+    // nothing and the sweep is left running
+    assert.deepEqual(await adapter.applyConfig(byCount), first);
+    await settle();
+    assert.equal(fake.state.restartCount, restarts, 'no restart when nothing changed');
+
+    // from here on, either wording is answered without sending anything
+    const before = sent();
+    for (let i = 0; i < 6; i++) {
+      assert.deepEqual(await adapter.applyConfig(i % 2 ? byCount : byStep), first);
+    }
+    await settle();
+    assert.equal(sent(), before);
+    assert.equal(fake.state.restartCount, restarts);
+    await adapter.stopSweep();
+  } finally {
+    await adapter.close();
+    await fake.close();
+  }
+});
+
+test('only the frequency edge that changes is sent, and a refused edge is named', async () => {
+  const fake = await startFakeSHA850A({ family: 'SVA', identity: 'Siglent Technologies,SVA1015X,1,3.2.2.5.1R1', maxFrequencyHz: 1.5e9 });
+  const adapter = createSpectrumAnalyzerAdapter({ product: PRODUCT_SVA1015X, config: { host: HOST, port: fake.port, connection: 'socket' } });
+  const writes = (re) => fake.state.commandLog.filter((c) => re.test(c) && !c.includes('?')).length;
+  const lines = [];
+  const original = console.log;
+  console.log = (line) => lines.push(String(line));
+  try {
+    await adapter.open();
+    await adapter.applyConfig({ startHz: 470e6, stopHz: 616e6 });
+    assert.equal(writes(/FREQ:STAR/i), 1);
+    assert.equal(writes(/FREQ:STOP/i), 1);
+    // widening the top edge: the start is not sent again
+    const wider = await adapter.applyConfig({ startHz: 470e6, stopHz: 636e6 });
+    assert.equal(wider.stopHz, 636e6);
+    assert.equal(writes(/FREQ:STAR/i), 1);
+    assert.equal(writes(/FREQ:STOP/i), 2);
+    // the same range in different words (so it is really applied): neither edge is sent
+    await adapter.applyConfig({ startHz: 470e6, stopHz: 636e6, pointCount: 400 });
+    assert.equal(writes(/FREQ:STAR/i), 1);
+    assert.equal(writes(/FREQ:STOP/i), 2);
+
+    fake.state.refuses = ['FREQ:STOP'];
+    await adapter.applyConfig({ startHz: 470e6, stopHz: 700e6 });
+    const refusal = lines.find((l) => /the analyzer refused/.test(l));
+    assert.match(refusal, /stop frequency 700000000 Hz \(not applied, event status 16\)/);
+    assert.doesNotMatch(refusal, /start frequency/);
+  } finally {
+    console.log = original;
+    await adapter.close();
+    await fake.close();
+  }
+});
+
 // --- every model in the driver's table, by platform ---------------------------
 
 test('the manifest declares exactly the models in the driver table', () => {

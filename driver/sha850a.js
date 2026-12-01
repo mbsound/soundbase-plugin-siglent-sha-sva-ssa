@@ -485,7 +485,7 @@ export class SHA850A {
   }
 
   /** Set start/stop and return what the instrument settled on. */
-  async setFrequencyRange(startHz, stopHz) {
+  async setFrequencyRange(startHz, stopHz, { check } = {}) {
     const max = maxFrequencyFor(this.identity?.model);
     let start = clamp(Math.round(startHz), MIN_FREQUENCY_HZ, max);
     let stop = clamp(Math.round(stopHz), MIN_FREQUENCY_HZ, max);
@@ -493,14 +493,30 @@ export class SHA850A {
       stop = Math.min(max, start + MIN_SPAN_HZ);
       start = stop - MIN_SPAN_HZ;
     }
+    // Send only the edge that is changing. A real SVA1015X flagged an
+    // execution error on every frequency apply, including ones that re-sent
+    // the range it already had; `check` (if given) says which edge, so the
+    // log can name it.
+    const now = await this.getFrequencyRange();
+    const setStart = async () => {
+      if (Math.round(now.startHz) === start) return;
+      await this.#write(`:FREQ:STAR ${start}`);
+      await check?.(`start frequency ${start} Hz`);
+    };
+    const setStop = async () => {
+      if (Math.round(now.stopHz) === stop) return;
+      await this.#write(`:FREQ:STOP ${stop}`);
+      await check?.(`stop frequency ${stop} Hz`);
+    };
     // widen first, so start is never momentarily above stop
-    if (stop > (await this.#queryNumber(':FREQ:STOP?'))) {
-      await this.#write(`:FREQ:STOP ${stop}`);
-      await this.#write(`:FREQ:STAR ${start}`);
+    if (stop > now.stopHz) {
+      await setStop();
+      await setStart();
     } else {
-      await this.#write(`:FREQ:STAR ${start}`);
-      await this.#write(`:FREQ:STOP ${stop}`);
+      await setStart();
+      await setStop();
     }
+    if (Math.round(now.startHz) === start && Math.round(now.stopHz) === stop) return now;
     return this.getFrequencyRange();
   }
 
