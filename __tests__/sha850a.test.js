@@ -308,27 +308,21 @@ test('the log scores the traces read, so a stutter can be located', async () => 
   try {
     await adapter.open();
     await adapter.applyConfig({ startHz: 470e6, stopHz: 622e6 });
-    // an analyzer whose trace only moves every third read
-    let reads = 0;
-    fake.state.trace = (i) => -100 + Math.floor(reads / 3) + (i % 2);
-    const realTrace = fake.state.trace;
     let seen = 0;
     await new Promise((resolve, reject) => {
       const timer = setTimeout(() => reject(new Error('Not enough sweeps')), 8_000);
       adapter.startSweep(() => {
-        reads += 1;
-        if (++seen >= 26) { clearTimeout(timer); resolve(); } // over a second's worth
+        if (++seen >= 14) { clearTimeout(timer); resolve(); } // over a second's worth
       }).catch(reject);
     });
-    assert.equal(fake.state.trace, realTrace);
     await adapter.stopSweep();
     const report = lines.find((l) => /traces over/.test(l));
     assert.ok(report, 'stopping writes the score');
     assert.match(report, /at 470\.000-622\.000 MHz/);
     assert.match(report, /\d+ read \(\d+\.\d\/s\)/);
     assert.match(report, /read time avg \d+ ms max \d+ ms/);
-    const identical = Number(/(\d+) identical to the one before/.exec(report)[1]);
-    assert.ok(identical >= 3, `repeats are counted (${identical})`);
+    assert.match(report, /reading every 100 ms/);
+    assert.match(report, /0 identical to the one before/);
     assert.match(report, /updated ones 100% new on average/);
   } finally {
     console.log = original;
@@ -336,6 +330,49 @@ test('the log scores the traces read, so a stutter can be located', async () => 
     await fake.close();
   }
 });
+
+for (const [span, realSweepMs] of [
+  ['146 MHz', 55],
+  ['166 MHz', 63],
+  ['a slow 400 ms sweep', 400],
+]) {
+  test(`an analyzer that restarts its sweep when read is given time to finish one (${span})`, async () => {
+    // The real SVA1015X on firmware 3.2.2.5.1R1. It reported a 39-41 ms sweep.
+    // Read every 58 ms, half the traces at a 146 MHz span were repeats, and at
+    // 166 MHz all 174 in ten seconds were: no sweep ever finished, and the
+    // trace froze on the analyzer's own screen too.
+    const fake = await startFakeSHA850A({ family: 'SVA', identity: 'Siglent Technologies,SVA1015X,1,3.2.2.5.1R1', maxFrequencyHz: 1.5e9, sweepDelayMs: 41 });
+    fake.state.realSweepMs = realSweepMs;
+    const adapter = createSpectrumAnalyzerAdapter({ product: PRODUCT_SVA1015X, config: { host: HOST, port: fake.port, connection: 'socket' } });
+    const lines = [];
+    const original = console.log;
+    console.log = (line) => lines.push(String(line));
+    try {
+      await adapter.open();
+      await adapter.applyConfig({ startHz: 470e6, stopHz: 636e6 });
+      const traces = [];
+      await adapter.startSweep((amps) => traces.push(amps.join()));
+      // long enough to settle whatever the sweep really takes
+      await new Promise((r) => setTimeout(r, realSweepMs > 200 ? 4_500 : 2_000));
+      const settledFrom = traces.length;
+      const completedFrom = fake.state.sweepsCompleted;
+      await new Promise((r) => setTimeout(r, realSweepMs > 200 ? 3_000 : 2_000));
+      const settled = traces.slice(settledFrom);
+      const repeats = settled.filter((t, i) => i > 0 && t === settled[i - 1]).length;
+      assert.ok(settled.length >= 3, `traces keep coming (${settled.length})`);
+      assert.ok(repeats <= 1, `the trace is live, not frozen: ${repeats} repeats in ${settled.length}`);
+      assert.ok(fake.state.sweepsCompleted - completedFrom >= settled.length - 1, 'the analyzer is finishing its sweeps');
+      if (realSweepMs > 200) {
+        assert.ok(lines.some((l) => /had not finished a sweep between reads; reading its trace every \d+ ms now/.test(l)), 'the log says the pace changed');
+      }
+      await adapter.stopSweep();
+    } finally {
+      console.log = original;
+      await adapter.close();
+      await fake.close();
+    }
+  });
+}
 
 test('stopping and starting again quickly leaves one reader, not two', async () => {
   // found against a simulated SVA1015X: after stop, apply, start within 100 ms
@@ -360,7 +397,7 @@ test('stopping and starting again quickly leaves one reader, not two', async () 
     }
     await new Promise((r) => setTimeout(r, 150));
     const after = await countFor(1000);
-    assert.ok(once >= 10, `reading at a normal rate first (${once}/s)`);
+    assert.ok(once >= 6, `reading at a normal rate first (${once}/s)`);
     assert.ok(after <= once * 1.3, `still one reader after restarts: ${once}/s before, ${after}/s after`);
     await adapter.stopSweep();
     await new Promise((r) => setTimeout(r, 200));

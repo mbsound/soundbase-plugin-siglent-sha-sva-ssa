@@ -96,7 +96,19 @@ export async function startFakeSHA850A({
     /** set to a number to return that many points whatever was asked, as an FFT sweep may */
     tracePoints: null,
     /** amplitudes for the next trace; replace to shape the spectrum */
-    trace: (i, n) => -100 + Math.sin(i / 7) * 2 + (i === Math.floor(n / 2) ? 60 : 0),
+    // a noise floor is never the same twice, so neither is this
+    trace: (i, n) =>
+      -100 + Math.sin(i / 7) * 2 + (Math.random() - 0.5) * 0.4 + (i === Math.floor(n / 2) ? 60 : 0),
+    /**
+     * Set to a number of milliseconds to behave as a real SVA1015X was seen
+     * to: a sweep takes this long whatever :SWE:TIME? says, the trace only
+     * changes when a sweep completes, and asking for the trace (like :INIT)
+     * starts the sweep over.
+     */
+    realSweepMs: null,
+    sweepStartedAt: 0,
+    heldTrace: null,
+    sweepsCompleted: 0,
     commandLog: [],
   };
 
@@ -419,6 +431,7 @@ async function execute(raw, state) {
     case 'INIT':
       // restarts the sweep; in continuous mode it simply carries on after
       state.restartCount += 1;
+      state.sweepStartedAt = Date.now();
       state.freshAt = Date.now() + sweepTimeSeconds(state) * 1000;
       return undefined;
     case 'FREQ:STAR':
@@ -526,7 +539,16 @@ async function execute(raw, state) {
       // a trace read before the restarted sweep is through mixes old and new
       if (Date.now() < state.freshAt - 5) state.staleReads += 1;
       const n = state.tracePoints ?? state.points;
-      return Array.from({ length: n }, (_, i) => state.trace(i, n).toExponential(6)).join(',');
+      const draw = () => Array.from({ length: n }, (_, i) => state.trace(i, n).toExponential(6)).join(',');
+      if (!state.realSweepMs) return draw();
+      const now = Date.now();
+      if (!state.heldTrace || state.heldPoints !== n || now - state.sweepStartedAt >= state.realSweepMs) {
+        state.heldTrace = draw();
+        state.heldPoints = n;
+        state.sweepsCompleted += 1;
+      }
+      state.sweepStartedAt = now; // the query restarts the sweep
+      return state.heldTrace;
     }
     default:
       // an undefined header: a command error in the event register, and no

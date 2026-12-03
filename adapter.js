@@ -48,7 +48,23 @@ const DEFAULT_POINT_COUNT = 1001;
 /** What the plugin adds on top of the instrument's own sweep time. */
 const SWEEP_OVERHEAD_MS = 400;
 /** Never ask for the trace more often than this, however fast the sweep. */
-const MIN_TRACE_INTERVAL_MS = 50;
+const MIN_TRACE_INTERVAL_MS = 100;
+// Seen on a real SVA1015X: asking for the trace restarts the sweep in
+// progress, and a sweep really takes longer than the sweep time the analyzer
+// reports. Read every 58 ms, a 146 MHz span finished only about half its
+// sweeps and anything over about 150 MHz never finished one: the trace froze
+// on the analyzer's own screen as well as in SoundBase. So the first reading
+// interval allows the reported sweep time this many times over, and from
+// there the pace follows what comes back: a trace identical to the one before
+// means the sweep was cut short, and the gap is widened.
+const SWEEP_TIME_MARGIN = 2.5;
+const PACE_BACKOFF = 1.5;
+/** After widening, never come back closer than this much above the gap that was too short. */
+const PACE_FLOOR_MARGIN = 1.25;
+/** Fresh traces in a row before the gap is cautiously narrowed again. */
+const PACE_STEADY_READS = 20;
+const PACE_NARROW = 0.9;
+const MAX_TRACE_INTERVAL_MS = 3_000;
 /** How long an identical request is answered without re-sending it to the analyzer. */
 const REPEAT_WINDOW_MS = 30_000;
 /** How often the trace-timing line is written while scanning. */
@@ -135,6 +151,11 @@ class SHA850AAdapter {
     /** running score of the traces read, reported every TRACE_REPORT_MS */
     this.traceStats = null;
     this.previousTrace = null;
+    /** the gap between trace reads right now, and the least it may narrow to */
+    this.readIntervalMs = MIN_TRACE_INTERVAL_MS;
+    this.readFloorMs = MIN_TRACE_INTERVAL_MS;
+    this.freshRun = 0;
+    this.paceLoggedMs = 0;
     /** counts starts, so a reading loop from an earlier start knows to end */
     this.sweepRun = 0;
     /** the refusals last written to the log, so the same line is not repeated every apply */
@@ -460,7 +481,8 @@ class SHA850AAdapter {
 
     // -- what this costs per sweep, so the host's stall watchdog can wait
     this.sweepTimeMs = await instrument.getSweepTimeMs();
-    effective.resolved.sweepTimeMs = this.sweepTimeMs + SWEEP_OVERHEAD_MS;
+    // traces arrive at the reading pace, which is what the watchdog is timing
+    effective.resolved.sweepTimeMs = this.#basePaceMs() + SWEEP_OVERHEAD_MS;
 
     await check('sweep time');
     // say which settings the analyzer refused, once, and again only if that changes
@@ -483,7 +505,9 @@ class SHA850AAdapter {
       !this.effective || stableKey(publicConfig(effective)) !== stableKey(publicConfig(this.effective));
     if (changed) {
       if (this.sweeping) await instrument.restartSweep();
-      this.traceNotBefore = Date.now() + this.sweepTimeMs;
+      this.#resetPace();
+      this.previousTrace = null; // the next trace is not comparable with the last
+      this.traceNotBefore = Date.now() + this.readIntervalMs;
     }
 
     this.effective = effective;
@@ -535,7 +559,9 @@ class SHA850AAdapter {
       const instrument = this.#requireInstrument();
       await instrument.setContinuous(true);
       await instrument.restartSweep();
-      this.traceNotBefore = Date.now() + this.sweepTimeMs;
+      this.#resetPace();
+      this.previousTrace = null;
+      this.traceNotBefore = Date.now() + this.readIntervalMs;
     });
     this.sweeping = true;
     // Each start gets its own run number, and a loop only carries on while it
@@ -548,7 +574,7 @@ class SHA850AAdapter {
     (async () => {
       let lastReadAt = 0;
       while (current()) {
-        const interval = Math.max(MIN_TRACE_INTERVAL_MS, this.sweepTimeMs);
+        const interval = this.readIntervalMs;
         const wait = Math.max(this.traceNotBefore, lastReadAt + interval) - Date.now();
         if (wait > 0) {
           // short naps, so a stop or a settings change is noticed promptly
@@ -566,7 +592,7 @@ class SHA850AAdapter {
           lastReadAt = Date.now();
           if (current() && amplitudes) {
             this.#updateTraceGeometry(amplitudes.length);
-            this.#noteTrace(amplitudes, lastReadAt - readStarted, readStarted - asked);
+            this.#adjustPace(this.#noteTrace(amplitudes, lastReadAt - readStarted, readStarted - asked));
             onTrace(amplitudes);
           }
         } catch (err) {
@@ -581,6 +607,50 @@ class SHA850AAdapter {
         }
       }
     })();
+  }
+
+  /** The gap to start from: the reported sweep time with room to spare. */
+  #basePaceMs() {
+    return Math.max(MIN_TRACE_INTERVAL_MS, Math.round(this.sweepTimeMs * SWEEP_TIME_MARGIN));
+  }
+
+  #maxPaceMs() {
+    return Math.max(MAX_TRACE_INTERVAL_MS, this.sweepTimeMs * 6);
+  }
+
+  /** New settings, or a new scan: what was learned about the old pace no longer applies. */
+  #resetPace() {
+    this.readIntervalMs = this.#basePaceMs();
+    this.readFloorMs = this.readIntervalMs;
+    this.freshRun = 0;
+    this.paceLoggedMs = this.readIntervalMs;
+  }
+
+  /**
+   * `fresh` is whether the trace just read differs from the one before. An
+   * identical trace means the analyzer had not finished a sweep since the last
+   * read (which restarted it), so leave it longer next time, and do not drift
+   * back to a gap known to be too short.
+   */
+  #adjustPace(fresh) {
+    if (fresh === null) return;
+    if (!fresh) {
+      const max = this.#maxPaceMs();
+      this.readFloorMs = Math.min(max, Math.round(this.readIntervalMs * PACE_FLOOR_MARGIN));
+      this.readIntervalMs = Math.min(max, Math.round(this.readIntervalMs * PACE_BACKOFF));
+      this.freshRun = 0;
+    } else if ((this.freshRun += 1) >= PACE_STEADY_READS) {
+      this.freshRun = 0;
+      this.readIntervalMs = Math.max(this.readFloorMs, Math.round(this.readIntervalMs * PACE_NARROW));
+    }
+    // say so when the pace has moved a long way, not at every small step
+    const ratio = this.readIntervalMs / (this.paceLoggedMs || 1);
+    if (ratio >= 2 || ratio <= 0.5) {
+      this.paceLoggedMs = this.readIntervalMs;
+      console.log(
+        `[net:${this.host}] the analyzer ${ratio >= 2 ? 'had not finished a sweep between reads' : 'is keeping up'}; reading its trace every ${this.readIntervalMs} ms now (it reports a ${this.sweepTimeMs} ms sweep)`
+      );
+    }
   }
 
   /**
@@ -601,15 +671,18 @@ class SHA850AAdapter {
     t.maxReadMs = Math.max(t.maxReadMs, readMs);
     t.maxWaitedMs = Math.max(t.maxWaitedMs, waitedMs);
     const previous = this.previousTrace;
+    let isFresh = null; // unknown for the first trace, or after the point count changed
     if (previous && previous.length === amplitudes.length) {
       let fresh = 0;
       for (let i = 0; i < amplitudes.length; i++) if (amplitudes[i] !== previous[i]) fresh += 1;
       if (fresh === 0) t.identical += 1;
       else t.freshShare += fresh / amplitudes.length;
       if (fresh > 0) t.updated += 1;
+      isFresh = fresh > 0;
     }
     this.previousTrace = amplitudes;
     if (now - t.since >= TRACE_REPORT_MS) this.#reportTraces();
+    return isFresh;
   }
 
   #reportTraces() {
@@ -626,6 +699,7 @@ class SHA850AAdapter {
         `: ${t.count} read (${(t.count / seconds).toFixed(1)}/s), ` +
         `read time avg ${Math.round(t.readMs / t.count)} ms max ${t.maxReadMs} ms, ` +
         `longest gap ${t.maxGapMs} ms, longest wait for the analyzer ${t.maxWaitedMs} ms, ` +
+        `reading every ${this.readIntervalMs} ms, ` +
         `${t.identical} identical to the one before, ` +
         `updated ones ${t.updated ? Math.round((100 * t.freshShare) / t.updated) : 0}% new on average`
     );

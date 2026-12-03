@@ -55,7 +55,11 @@ for (const run of RUNS) {
     fake.state.traceDelayMs = 30;
     // every trace differs, so a repeated one would show
     let serial = 0;
-    fake.state.trace = (i) => -100 + ((serial + i) % 7);
+    let drawn = 0;
+    fake.state.trace = (i) => {
+      if (i === 0) drawn += 1;
+      return -100 + ((serial + drawn + i) % 7);
+    };
     const realTrace = fake.state.trace;
     const countReads = () => fake.state.traceReads;
 
@@ -181,12 +185,12 @@ for (const run of RUNS) {
       const gaps = quiet.slice(1).map((t, i) => t - quiet[i]);
       const longestGap = Math.max(0, ...gaps);
 
-      // one reader: a 39 ms sweep read no faster than every 50 ms, plus 30 ms per read
+      // one reader: a 39 ms sweep read no faster than every 100 ms, plus 30 ms per read
       assert.ok(readRate > (process.env.CI ? 3 : 6), `the analyzer is being read (${readRate.toFixed(1)}/s)`);
       assert.ok(readRate < 15, `one reader, not several: ${readRate.toFixed(1)} reads/s after ${JSON.stringify(actions)}`);
       // shared CI runners pause for longer than a desk machine does
       const slack = process.env.CI ? 2 : 1;
-      assert.ok(quiet.length >= 12 / slack, `a steady stream reaches the host (${quiet.length} traces in ${quietSeconds.toFixed(1)} s)`);
+      assert.ok(quiet.length >= 10 / slack, `a steady stream reaches the host (${quiet.length} traces in ${quietSeconds.toFixed(1)} s)`);
       assert.ok(longestGap < 300 * slack, `no stutter when left alone: longest gap ${longestGap} ms`);
 
       polling = false;

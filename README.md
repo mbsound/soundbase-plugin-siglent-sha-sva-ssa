@@ -82,7 +82,7 @@ Siglent driver installed separately.
 
 1. Quit SoundBase Desktop.
 2. Open the [GitHub Releases page](https://github.com/mbsound/soundbase-plugin-siglent-sha-sva-ssa/releases/latest)
-   and download `siglent-sha-sva-ssa-0.1.5.zip` from **Assets**. Do not use the
+   and download `siglent-sha-sva-ssa-0.1.6.zip` from **Assets**. Do not use the
    automatically generated **Source code** archives: they do not include the
    dependencies needed to run the plugin.
 3. Extract the zip. It contains a `siglent-sha-sva-ssa-pack` folder; rename that
@@ -162,6 +162,13 @@ so it offers no points control; whatever count is sent comes back as 751. Siglen
 revision to the next, so the plugin sends the request and reports back what
 the analyzer says it settled on.
 
+On a real SVA1015X, asking for the trace restarts the sweep in progress, and
+a sweep takes longer than the sweep time the analyzer reports. So the plugin
+leaves 2.5 times the reported sweep time between reads (at least 100 ms), and
+widens the gap whenever a trace comes back identical to the one before, which
+means the sweep was cut short. Read too often, a wide span never finishes a
+sweep and the trace freezes on the analyzer's own screen as well.
+
 While scanning, the plugin log gets a line every ten seconds (and at each
 settings change) saying how many traces were read per second, how long reads
 took, the longest gap, and how many traces were identical to the one before.
@@ -189,10 +196,10 @@ or noted in the header of `driver/sha850a.js`.
 1. **Which connection works.** Try *Automatic*, then force each of *SCPI
    socket* and *VXI-11*. The plugin log line after opening says which one it
    used.
-2. **Trace timing.** The plugin reads `:TRAC? 1` once per sweep time while
-   the analyzer sweeps on. Check the plot keeps pace with the analyzer's own
-   screen, and that after a settings change the first trace is a clean one
-   (that relies on `:INIT` restarting the sweep).
+2. **Trace timing.** The plugin reads `:TRAC? 1` while the analyzer sweeps
+   on, leaving it time to finish a sweep between reads. Check the trace stays
+   live at wide spans, on the analyzer's own screen too, and that the log's
+   timing line shows few or no traces "identical to the one before".
 3. **Reply formats.** Any "answered ..., not a number" error names the query
    and the exact reply; that is all that is needed to fix the parsing.
 4. **A command the unit does not know.** A query shows as a timeout that names
