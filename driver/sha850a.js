@@ -222,6 +222,7 @@ export const SWEEP_RULES = ['normal', 'accuracy'];
 export const CONNECTIONS = ['auto', 'socket', 'vxi11'];
 
 const SETTLE_TIMEOUT_MS = 8_000;
+const ESR_TIMEOUT_MS = 1_500;
 /** Changing mode reloads the instrument's application. */
 const MODE_SWITCH_TIMEOUT_MS = 30_000;
 
@@ -366,8 +367,8 @@ export class SHA850A {
     }
   }
 
-  async #queryNumber(command) {
-    const reply = await this.#query(command);
+  async #queryNumber(command, timeoutMs) {
+    const reply = await this.#query(command, timeoutMs);
     const value = parseNumber(reply);
     if (!Number.isFinite(value)) {
       throw new Error(`${command} answered "${reply}", not a number`);
@@ -470,7 +471,9 @@ export class SHA850A {
   async readEventStatus() {
     if (this.#noEsr) return null;
     try {
-      return Math.round(await this.#queryNumber('*ESR?'));
+      // a unit without *ESR? never answers; do not hold a settings change up
+      // for the full I/O timeout finding that out
+      return Math.round(await this.#queryNumber('*ESR?', Math.min(this.ioTimeoutMs, ESR_TIMEOUT_MS)));
     } catch {
       this.#noEsr = true; // do not pay the timeout again
       return null;

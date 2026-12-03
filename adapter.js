@@ -51,6 +51,20 @@ const SWEEP_OVERHEAD_MS = 400;
 const MIN_TRACE_INTERVAL_MS = 50;
 /** How long an identical request is answered without re-sending it to the analyzer. */
 const REPEAT_WINDOW_MS = 30_000;
+/** How often the trace-timing line is written while scanning. */
+const TRACE_REPORT_MS = 10_000;
+const newTraceStats = (now) => ({
+  since: now,
+  lastAt: 0,
+  count: 0,
+  readMs: 0,
+  maxReadMs: 0,
+  maxGapMs: 0,
+  maxWaitedMs: 0,
+  identical: 0,
+  updated: 0,
+  freshShare: 0,
+});
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
 /** A spread of settings the attenuator can actually take: 2 dB steps on the SHA, 1 dB on the SVA. */
@@ -118,6 +132,11 @@ class SHA850AAdapter {
     this.appliedAt = 0;
     this.repeatsSkipped = 0;
     this.requestLogged = null;
+    /** running score of the traces read, reported every TRACE_REPORT_MS */
+    this.traceStats = null;
+    this.previousTrace = null;
+    /** counts starts, so a reading loop from an earlier start knows to end */
+    this.sweepRun = 0;
     /** the refusals last written to the log, so the same line is not repeated every apply */
     this.refusedLogged = '';
     this.sweeping = false;
@@ -169,8 +188,12 @@ class SHA850AAdapter {
       );
     }
     this.instrument = instrument;
-    this.sameResult = new Set(); // a freshly opened analyzer has had nothing applied
+    // a freshly opened analyzer has had nothing applied: forget what the last
+    // one was set to, so every setting is sent again and none is assumed
+    this.sameResult = new Set();
     this.resultKey = null;
+    this.effective = null;
+    this.refusedLogged = '';
     try {
       await instrument.prepare();
     } catch (err) {
@@ -293,6 +316,7 @@ class SHA850AAdapter {
         );
         this.repeatsSkipped = 0;
       }
+      this.#reportTraces(); // what was read under the settings about to change
       if (request !== this.requestLogged) {
         this.requestLogged = request;
         console.log(`[net:${this.host}] requested ${request}`);
@@ -514,9 +538,16 @@ class SHA850AAdapter {
       this.traceNotBefore = Date.now() + this.sweepTimeMs;
     });
     this.sweeping = true;
+    // Each start gets its own run number, and a loop only carries on while it
+    // is still the current run. Without it, a stop followed by a start inside
+    // the loop's 100 ms nap left the old loop running beside the new one:
+    // every quick restart added another reader, doubling then tripling the
+    // requests to the analyzer and making the trace arrive in uneven bursts.
+    const run = (this.sweepRun += 1);
+    const current = () => this.sweeping && this.sweepRun === run;
     (async () => {
       let lastReadAt = 0;
-      while (this.sweeping) {
+      while (current()) {
         const interval = Math.max(MIN_TRACE_INTERVAL_MS, this.sweepTimeMs);
         const wait = Math.max(this.traceNotBefore, lastReadAt + interval) - Date.now();
         if (wait > 0) {
@@ -525,17 +556,21 @@ class SHA850AAdapter {
           continue;
         }
         try {
+          const asked = Date.now();
+          let readStarted = asked;
           const amplitudes = await this.exclusive(() => {
-            if (!this.sweeping || Date.now() < this.traceNotBefore) return null;
+            if (!current() || Date.now() < this.traceNotBefore) return null;
+            readStarted = Date.now();
             return this.#requireInstrument().readTrace();
           });
           lastReadAt = Date.now();
-          if (this.sweeping && amplitudes) {
+          if (current() && amplitudes) {
             this.#updateTraceGeometry(amplitudes.length);
+            this.#noteTrace(amplitudes, lastReadAt - readStarted, readStarted - asked);
             onTrace(amplitudes);
           }
         } catch (err) {
-          if (!this.sweeping) return;
+          if (!current()) return;
           this.sweeping = false;
           this.onFatal?.(
             new Error(
@@ -546,6 +581,54 @@ class SHA850AAdapter {
         }
       }
     })();
+  }
+
+  /**
+   * Keep score of the traces being read, and say so in the log every
+   * TRACE_REPORT_MS. This is how a stutter gets located: slow or uneven reads
+   * point at the link or the analyzer's remote control; many traces that are
+   * identical to the one before, or only partly new, mean the analyzer is
+   * updating its trace more slowly than the sweep time it reports; a steady,
+   * fully fresh stream means the hold-up is after the plugin.
+   */
+  #noteTrace(amplitudes, readMs, waitedMs) {
+    const now = Date.now();
+    const t = (this.traceStats ??= newTraceStats(now));
+    if (t.lastAt) t.maxGapMs = Math.max(t.maxGapMs, now - t.lastAt);
+    t.lastAt = now;
+    t.count += 1;
+    t.readMs += readMs;
+    t.maxReadMs = Math.max(t.maxReadMs, readMs);
+    t.maxWaitedMs = Math.max(t.maxWaitedMs, waitedMs);
+    const previous = this.previousTrace;
+    if (previous && previous.length === amplitudes.length) {
+      let fresh = 0;
+      for (let i = 0; i < amplitudes.length; i++) if (amplitudes[i] !== previous[i]) fresh += 1;
+      if (fresh === 0) t.identical += 1;
+      else t.freshShare += fresh / amplitudes.length;
+      if (fresh > 0) t.updated += 1;
+    }
+    this.previousTrace = amplitudes;
+    if (now - t.since >= TRACE_REPORT_MS) this.#reportTraces();
+  }
+
+  #reportTraces() {
+    const t = this.traceStats;
+    this.traceStats = null;
+    if (!t) return;
+    const seconds = (Date.now() - t.since) / 1000;
+    // a handful of traces over a fraction of a second gives a misleading rate
+    if (t.count < 3 || seconds < 1) return;
+    const e = this.effective;
+    console.log(
+      `[net:${this.host}] traces over ${seconds.toFixed(1)} s` +
+        (e ? ` at ${(e.startHz / 1e6).toFixed(3)}-${(e.stopHz / 1e6).toFixed(3)} MHz` : '') +
+        `: ${t.count} read (${(t.count / seconds).toFixed(1)}/s), ` +
+        `read time avg ${Math.round(t.readMs / t.count)} ms max ${t.maxReadMs} ms, ` +
+        `longest gap ${t.maxGapMs} ms, longest wait for the analyzer ${t.maxWaitedMs} ms, ` +
+        `${t.identical} identical to the one before, ` +
+        `updated ones ${t.updated ? Math.round((100 * t.freshShare) / t.updated) : 0}% new on average`
+    );
   }
 
   /** FFT sweeps may return a different number of points than the setting. */
@@ -563,6 +646,8 @@ class SHA850AAdapter {
   async stopSweep() {
     const wasSweeping = this.sweeping;
     this.sweeping = false;
+    this.#reportTraces();
+    this.previousTrace = null;
     const instrument = this.instrument;
     if (!wasSweeping || !instrument?.connected) return;
     await this.exclusive(() => instrument.setContinuous(false)).catch((err) => {

@@ -82,7 +82,7 @@ Siglent driver installed separately.
 
 1. Quit SoundBase Desktop.
 2. Open the [GitHub Releases page](https://github.com/mbsound/soundbase-plugin-siglent-sha-sva-ssa/releases/latest)
-   and download `siglent-sha-sva-ssa-0.1.4.zip` from **Assets**. Do not use the
+   and download `siglent-sha-sva-ssa-0.1.5.zip` from **Assets**. Do not use the
    automatically generated **Source code** archives: they do not include the
    dependencies needed to run the plugin.
 3. Extract the zip. It contains a `siglent-sha-sva-ssa-pack` folder; rename that
@@ -162,12 +162,18 @@ so it offers no points control; whatever count is sent comes back as 751. Siglen
 revision to the next, so the plugin sends the request and reports back what
 the analyzer says it settled on.
 
+While scanning, the plugin log gets a line every ten seconds (and at each
+settings change) saying how many traces were read per second, how long reads
+took, the longest gap, and how many traces were identical to the one before.
+That line is the first thing to look at if a scan stutters.
+
 ## Developing
 
 ```sh
 npm install
 npm run doctor
 npm test          # the whole stack against the fake analyzer
+SOAK_MS=60000 npm test   # the same, with a one-minute SoundBase-style soak per analyzer
 npm run smoke     # boots main.js the way SoundBase does
 ```
 

@@ -77,6 +77,13 @@ export async function startFakeSHA850A({
     sweepDelayMs,
     /** standard event register: bit 5 (32) is set by an unknown command */
     esr: 0,
+    /** true: no reply to anything, as when the unit hangs or the cable is pulled */
+    silent: false,
+    /** canonical headers (e.g. '*ESR') this unit never answers */
+    ignores: [],
+    /** how long this unit takes to answer a query, and a trace query, in ms */
+    queryDelayMs: 0,
+    traceDelayMs: 0,
     /** canonical headers (e.g. 'SWE:SPE') this unit answers with an execution error */
     refuses: [],
     opcQueries: 0,
@@ -141,7 +148,11 @@ async function runLine(line, state) {
   const replies = [];
   for (const command of line.split(';')) {
     const out = await execute(command.trim(), state);
-    if (out !== undefined) replies.push(out);
+    if (out === undefined) continue;
+    // a real unit takes a few milliseconds to answer, and longer for a trace
+    const delay = /^:?TRAC/i.test(command.trim()) ? state.traceDelayMs : state.queryDelayMs;
+    if (delay > 0) await sleep(delay);
+    replies.push(out);
   }
   return replies.length ? replies.join(';') : undefined;
 }
@@ -353,6 +364,9 @@ async function execute(raw, state) {
   const arg = space < 0 ? '' : raw.slice(space + 1).trim();
   const isQuery = head.endsWith('?');
   const key = canonical(isQuery ? head.slice(0, -1) : head);
+  // a unit that has stopped answering altogether, or never answers one header
+  if (state.silent) return undefined;
+  if (state.ignores.includes(key)) return undefined;
   // a test can name settings this unit will not carry out: flagged, not applied
   if (!isQuery && state.refuses.includes(key)) {
     state.esr |= 0x10;

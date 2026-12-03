@@ -299,6 +299,175 @@ test('only the frequency edge that changes is sent, and a refused edge is named'
   }
 });
 
+test('the log scores the traces read, so a stutter can be located', async () => {
+  const fake = await startFakeSHA850A({ family: 'SVA', identity: 'Siglent Technologies,SVA1015X,1,3.2.2.5.1R1', maxFrequencyHz: 1.5e9 });
+  const adapter = createSpectrumAnalyzerAdapter({ product: PRODUCT_SVA1015X, config: { host: HOST, port: fake.port, connection: 'socket' } });
+  const lines = [];
+  const original = console.log;
+  console.log = (line) => lines.push(String(line));
+  try {
+    await adapter.open();
+    await adapter.applyConfig({ startHz: 470e6, stopHz: 622e6 });
+    // an analyzer whose trace only moves every third read
+    let reads = 0;
+    fake.state.trace = (i) => -100 + Math.floor(reads / 3) + (i % 2);
+    const realTrace = fake.state.trace;
+    let seen = 0;
+    await new Promise((resolve, reject) => {
+      const timer = setTimeout(() => reject(new Error('Not enough sweeps')), 8_000);
+      adapter.startSweep(() => {
+        reads += 1;
+        if (++seen >= 26) { clearTimeout(timer); resolve(); } // over a second's worth
+      }).catch(reject);
+    });
+    assert.equal(fake.state.trace, realTrace);
+    await adapter.stopSweep();
+    const report = lines.find((l) => /traces over/.test(l));
+    assert.ok(report, 'stopping writes the score');
+    assert.match(report, /at 470\.000-622\.000 MHz/);
+    assert.match(report, /\d+ read \(\d+\.\d\/s\)/);
+    assert.match(report, /read time avg \d+ ms max \d+ ms/);
+    const identical = Number(/(\d+) identical to the one before/.exec(report)[1]);
+    assert.ok(identical >= 3, `repeats are counted (${identical})`);
+    assert.match(report, /updated ones 100% new on average/);
+  } finally {
+    console.log = original;
+    await adapter.close();
+    await fake.close();
+  }
+});
+
+test('stopping and starting again quickly leaves one reader, not two', async () => {
+  // found against a simulated SVA1015X: after stop, apply, start within 100 ms
+  // the traces came twice as fast, because the first reading loop never ended
+  const fake = await startFakeSHA850A({ family: 'SVA', identity: 'Siglent Technologies,SVA1015X,1,3.2.2.5.1R1', maxFrequencyHz: 1.5e9, sweepDelayMs: 39 });
+  const adapter = createSpectrumAnalyzerAdapter({ product: PRODUCT_SVA1015X, config: { host: HOST, port: fake.port, connection: 'socket' } });
+  const countFor = async (ms) => {
+    const before = fake.state.traceReads;
+    await new Promise((r) => setTimeout(r, ms));
+    return fake.state.traceReads - before;
+  };
+  try {
+    await adapter.open();
+    await adapter.applyConfig({ startHz: 470e6, stopHz: 616e6 });
+    await adapter.startSweep(() => {});
+    await new Promise((r) => setTimeout(r, 150));
+    const once = await countFor(1000);
+    // five quick restarts, each inside the reading loop's nap
+    for (let i = 0; i < 5; i++) {
+      await adapter.stopSweep();
+      await adapter.startSweep(() => {});
+    }
+    await new Promise((r) => setTimeout(r, 150));
+    const after = await countFor(1000);
+    assert.ok(once >= 10, `reading at a normal rate first (${once}/s)`);
+    assert.ok(after <= once * 1.3, `still one reader after restarts: ${once}/s before, ${after}/s after`);
+    await adapter.stopSweep();
+    await new Promise((r) => setTimeout(r, 200));
+    assert.equal(await countFor(300), 0, 'stop ends every reader');
+  } finally {
+    await adapter.close();
+    await fake.close();
+  }
+});
+
+// --- faults -------------------------------------------------------------------
+
+const openSva = async (options = {}) => {
+  const fake = await startFakeSHA850A({ family: 'SVA', identity: 'Siglent Technologies,SVA1015X,1,3.2.2.5.1R1', maxFrequencyHz: 1.5e9, sweepDelayMs: 39, ...options });
+  const adapter = createSpectrumAnalyzerAdapter({ product: PRODUCT_SVA1015X, config: { host: HOST, port: fake.port, connection: options.transport ?? 'socket' } });
+  return { fake, adapter };
+};
+
+test('an analyzer that never answers *ESR? is asked once, briefly, and works without it', async () => {
+  const { fake, adapter } = await openSva();
+  fake.state.ignores = ['*ESR'];
+  try {
+    await adapter.open();
+    const started = Date.now();
+    const applied = await adapter.applyConfig({ startHz: 470e6, stopHz: 616e6 });
+    assert.equal(applied.stopHz, 616e6);
+    assert.ok(Date.now() - started < 3_000, `the first apply waited ${Date.now() - started} ms`);
+    const again = Date.now();
+    await adapter.applyConfig({ startHz: 470e6, stopHz: 636e6 });
+    assert.ok(Date.now() - again < 600, 'later applies do not wait again');
+    assert.equal(fake.state.commandLog.filter((c) => /^\*ESR\?$/i.test(c)).length, 1);
+  } finally {
+    await adapter.close();
+    await fake.close();
+  }
+});
+
+for (const transport of ['socket', 'vxi11']) {
+  test(`an analyzer slow to hand over its trace is read one request at a time (${transport})`, async () => {
+    const { fake, adapter } = await openSva({ transport });
+    fake.state.traceDelayMs = 150; // three times the reading interval
+    let delivered = 0;
+    try {
+      await adapter.open();
+      await adapter.applyConfig({ startHz: 470e6, stopHz: 636e6 });
+      await adapter.startSweep(() => { delivered += 1; });
+      await adapter.stopSweep();
+      await adapter.startSweep(() => { delivered += 1; });
+      const before = fake.state.traceReads;
+      await new Promise((r) => setTimeout(r, 2_000));
+      const reads = fake.state.traceReads - before;
+      assert.ok(reads >= 6 && reads <= 12, `about five a second, never piled up (${reads} in 2 s)`);
+      assert.ok(delivered >= reads - 2, `what is read is delivered (${delivered} of ${reads})`);
+      await adapter.stopSweep();
+    } finally {
+      await adapter.close();
+      await fake.close();
+    }
+  });
+}
+
+test('an analyzer that stops answering mid-scan fails the scan with a plain message, once', async () => {
+  const { fake, adapter } = await openSva();
+  const fatals = [];
+  try {
+    await adapter.open();
+    await adapter.applyConfig({ startHz: 470e6, stopHz: 616e6 });
+    adapter.onFatal = (err) => fatals.push(err.message);
+    let delivered = 0;
+    await adapter.startSweep(() => { delivered += 1; });
+    await new Promise((r) => setTimeout(r, 400));
+    assert.ok(delivered > 0);
+    fake.state.silent = true;
+    const deadline = Date.now() + 8_000;
+    while (!fatals.length && Date.now() < deadline) await new Promise((r) => setTimeout(r, 100));
+    await new Promise((r) => setTimeout(r, 300));
+    assert.equal(fatals.length, 1, JSON.stringify(fatals));
+    assert.match(fatals[0], /stopped answering while scanning/);
+    const reads = fake.state.traceReads;
+    await new Promise((r) => setTimeout(r, 400));
+    assert.equal(fake.state.traceReads, reads, 'nothing keeps asking after the failure');
+  } finally {
+    fake.state.silent = false;
+    await adapter.close();
+    await fake.close();
+  }
+});
+
+test('a trace that is not numbers fails the scan and says so', async () => {
+  const { fake, adapter } = await openSva();
+  const fatals = [];
+  try {
+    await adapter.open();
+    await adapter.applyConfig({ startHz: 470e6, stopHz: 616e6 });
+    adapter.onFatal = (err) => fatals.push(err.message);
+    fake.state.trace = () => NaN;
+    await adapter.startSweep(() => {});
+    const deadline = Date.now() + 3_000;
+    while (!fatals.length && Date.now() < deadline) await new Promise((r) => setTimeout(r, 50));
+    assert.equal(fatals.length, 1, JSON.stringify(fatals));
+    assert.match(fatals[0], /could not be read as a list of numbers/);
+  } finally {
+    await adapter.close();
+    await fake.close();
+  }
+});
+
 // --- every model in the driver's table, by platform ---------------------------
 
 test('the manifest declares exactly the models in the driver table', () => {
