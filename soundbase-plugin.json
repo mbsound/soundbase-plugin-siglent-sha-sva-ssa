@@ -2,7 +2,7 @@
   "manifestVersion": 1,
   "id": "siglent-sha-sva-ssa",
   "name": "Siglent Spectrum Analyzers",
-  "version": "0.1.7",
+  "version": "0.1.8",
   "license": "MIT",
   "platforms": [
     "darwin-arm64",
@@ -451,8 +451,7 @@
       "id": "host",
       "type": "textinput",
       "label": "IP address",
-      "required": true,
-      "help": "The analyzer's address on the network. Find it on the analyzer under System > Interface > LAN."
+      "help": "Leave empty for an analyzer picked from the list: its address is already known. Fill this in only to reach an analyzer at a different address. Find the address on the analyzer under System > Interface > LAN."
     },
     {
       "id": "connection",

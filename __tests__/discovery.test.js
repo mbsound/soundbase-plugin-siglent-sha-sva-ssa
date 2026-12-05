@@ -162,3 +162,12 @@ test('a network with nothing on it, or no network at all, is an empty answer and
   assert.equal(quiet.size, 0);
   assert.equal(await identify(HOST, { port: 1, timeoutMs: 300 }), null);
 });
+
+test('a found analyzer needs nothing typed in: no address field is mandatory', async () => {
+  // SoundBase refuses to scan while a mandatory field is empty ("Fill in IP
+  // address"), and a found analyzer's address is already in its id.
+  const { readFile } = await import('node:fs/promises');
+  const manifest = JSON.parse(await readFile(new URL('../soundbase-plugin.json', import.meta.url), 'utf8'));
+  const mandatory = manifest.deviceConfigFields.filter((f) => f.required).map((f) => f.id);
+  assert.deepEqual(mandatory, []);
+});

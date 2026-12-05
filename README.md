@@ -82,7 +82,7 @@ Siglent driver installed separately.
 
 1. Quit SoundBase Desktop.
 2. Open the [GitHub Releases page](https://github.com/mbsound/soundbase-plugin-siglent-sha-sva-ssa/releases/latest)
-   and download `siglent-sha-sva-ssa-0.1.7.zip` from **Assets**. Do not use the
+   and download `siglent-sha-sva-ssa-0.1.8.zip` from **Assets**. Do not use the
    automatically generated **Source code** archives: they do not include the
    dependencies needed to run the plugin.
 3. Extract the zip. It contains a `siglent-sha-sva-ssa-pack` folder; rename that
@@ -142,7 +142,8 @@ covers it if they do not.
 2. Open a SoundBase project, then open **Live Scan Data Settings** from the
    gear beside the plot's **Live** button. An analyzer on the same network
    should appear under **Select a device** by itself, named with its model,
-   serial number and address; pick it. If it does not appear, select the
+   serial number and address; pick it, leave **IP address** empty and save.
+   If it does not appear, select the
    exact analyzer model, enter its IP address, leave **Connection** on
    **Automatic** and leave **Port** blank, then save.
 3. Set a suitable frequency range and start **Live**. Compare the trace and
