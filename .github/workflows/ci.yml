@@ -19,6 +19,11 @@ on:
   pull_request:
   workflow_dispatch:
 
+# The plugin looks for analyzers on the local network by default. A build
+# machine has none, and should not be knocking on its neighbours.
+env:
+  SIGLENT_DISCOVERY: 'off'
+
 jobs:
   test:
     runs-on: ${{ matrix.os }}

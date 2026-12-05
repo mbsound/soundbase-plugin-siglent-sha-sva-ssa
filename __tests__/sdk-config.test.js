@@ -2,6 +2,9 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { SpectrumAnalyzerSession } from '../node_modules/@soundbase/plugin-shell/src/spectrumAnalyzerSession.js';
 
+// tests must not go looking on whatever network this machine is on
+process.env.SIGLENT_DISCOVERY = 'off';
+
 test('the session reports automatic bandwidth when the analyzer did not accept manual bandwidth', async () => {
   const adapter = {
     async applyConfig() {

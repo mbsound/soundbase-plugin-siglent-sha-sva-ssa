@@ -31,6 +31,9 @@ import {
   createSpectrumAnalyzerAdapter,
 } from '../adapter.js';
 
+// tests must not go looking on whatever network this machine is on
+process.env.SIGLENT_DISCOVERY = 'off';
+
 const manifest = JSON.parse(
   readFileSync(new URL('../soundbase-plugin.json', import.meta.url), 'utf8')
 );

@@ -44,6 +44,11 @@ on:
 permissions:
   contents: write # to create the Release
 
+# The plugin looks for analyzers on the local network by default. A build
+# machine has none, and should not be knocking on its neighbours.
+env:
+  SIGLENT_DISCOVERY: 'off'
+
 jobs:
   release:
     runs-on: ubuntu-latest

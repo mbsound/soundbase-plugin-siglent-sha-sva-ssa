@@ -136,6 +136,31 @@ export async function startFakeSHA850A({
   };
 }
 
+/**
+ * A stand-in for an instrument's port mapper on UDP: answers a GETPORT for the
+ * VXI-11 core program with `corePort`, as a real unit answers the discovery
+ * broadcast. Binds any free port, since the real one (111) needs root.
+ */
+export async function startFakePortmap({ corePort }) {
+  const dgram = await import('node:dgram');
+  const socket = dgram.createSocket('udp4');
+  const state = { calls: 0, corePort };
+  socket.on('message', (msg, rinfo) => {
+    if (msg.length < 56 || msg.readUInt32BE(40) !== DEVICE_CORE_PROG) return;
+    state.calls += 1;
+    const reply = Buffer.alloc(28);
+    // xid, REPLY, MSG_ACCEPTED, verf flavor, verf length, accept_stat SUCCESS, port
+    [msg.readUInt32BE(0), 1, 0, 0, 0, 0, state.corePort].forEach((v, i) => reply.writeUInt32BE(v >>> 0, i * 4));
+    socket.send(reply, rinfo.port, rinfo.address);
+  });
+  await new Promise((resolve) => socket.bind(0, '127.0.0.1', resolve));
+  return {
+    port: socket.address().port,
+    state,
+    close: () => new Promise((resolve) => socket.close(resolve)),
+  };
+}
+
 // --- raw SCPI socket --------------------------------------------------------
 
 function serveSocket(socket, state) {

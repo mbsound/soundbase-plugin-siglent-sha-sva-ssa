@@ -12,6 +12,9 @@ import assert from 'node:assert/strict';
 import { startFakeSHA850A } from '../driver/fake-sha850a.js';
 import { PRODUCTS } from '../adapter.js';
 
+// tests must not go looking on whatever network this machine is on
+process.env.SIGLENT_DISCOVERY = 'off';
+
 const SOAK_MS = Number(process.env.SOAK_MS) || 6_000;
 const HOST = '127.0.0.1';
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));

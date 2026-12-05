@@ -22,6 +22,7 @@ import {
   DETECTORS,
   SWEEP_RULES,
 } from './driver/sha850a.js';
+import { listNics, broadcastPortmap, scanPortmap, identify } from './driver/discovery.js';
 
 const PRODUCT_PREFIX = 'plugin:siglent-sha-sva-ssa/';
 /** model name as Siglent prints it -> product id, for every model in the driver's table */
@@ -109,21 +110,176 @@ const vbwChoices = (profile) => [
 
 const isNum = (v) => typeof v === 'number' && Number.isFinite(v);
 
+// -- finding analyzers ---------------------------------------------------------
+//
+// SoundBase calls discoverDevices about once a second while it is listing
+// devices, and keeps calling for as long as any device is open. So the network
+// is only asked every DISCOVERY_REFRESH_MS; every call in between is answered
+// from what the last round found. Two sources feed the list:
+//   - the addresses typed into the plugin's settings, probed directly;
+//   - unless switched off, a VXI-11 broadcast on each network interface, with
+//     a knock on each address of the interface's /24 as the fallback when the
+//     broadcast finds nothing (see driver/discovery.js).
+// An analyzer this plugin has open is never probed: a second connection asking
+// questions is not something to do to an instrument in the middle of a scan.
+
+const DISCOVERY_REFRESH_MS = 15_000;
+/** How long an answer to "who is at this address?" is trusted. */
+const IDENTITY_TTL_MS = 5 * 60_000;
+const NOT_OURS_TTL_MS = 60_000;
+/** The /24 knock is the noisy part: not more often than this. */
+const SCAN_EVERY_MS = 60_000;
+/** Rounds an analyzer may miss the broadcast before it leaves the list. */
+const MISSES_ALLOWED = 2;
+
+/** hosts with an analyzer open in this plugin -> how many adapters hold it */
+const busyHosts = new Map();
+const markBusy = (host, delta) => {
+  const count = (busyHosts.get(host) ?? 0) + delta;
+  if (count > 0) busyHosts.set(host, count);
+  else busyHosts.delete(host);
+};
+
+const newFinder = () => ({
+  key: null,
+  devices: [],
+  refreshedAt: 0,
+  running: null,
+  identities: new Map(), // host -> { at, identity | null }
+  found: new Map(), // host -> { device, misses } from the network, not typed in
+  lastScanAt: 0,
+});
+let finder = newFinder();
+/** Where to look. Tests point this at a loopback stand-in; SIGLENT_DISCOVERY=off looks nowhere. */
+let discoveryNetwork = { nics: null, portmapPort: undefined, refreshMs: DISCOVERY_REFRESH_MS };
+
+/** For tests: `{ nics, portmapPort, refreshMs }`, or nothing to restore the real network. */
+export function setDiscoveryNetworkForTests(options = null) {
+  discoveryNetwork = { nics: null, portmapPort: undefined, refreshMs: DISCOVERY_REFRESH_MS, ...(options ?? {}) };
+  finder = newFinder();
+}
+
+// SIGLENT_DISCOVERY=off is for tests and CI, which must not go knocking on
+// whatever network the machine happens to be on. A stand-in network set by a
+// test is used regardless.
+const autoDiscoveryOn = (pluginConfig) =>
+  (discoveryNetwork.nics !== null || process.env.SIGLENT_DISCOVERY !== 'off') &&
+  ![false, 'false', 'off'].includes(pluginConfig?.autoDiscover);
+
+const describe = (identity, host, port, kind) => ({
+  id: deviceId(host, port),
+  name: `${identity.model} ${identity.serial ?? ''} (${host})`.replace('  ', ' '),
+  product: productFor(identity.model),
+  transport: { kind, host, ...(port ? { port } : {}) },
+});
+
 export async function discoverDevices(pluginConfig = {}) {
-  const addresses = parseAddresses(pluginConfig.addresses);
-  const found = await Promise.all(
-    addresses.map(async ({ host, port }) => {
-      const identity = await probe({ host, port });
-      if (!identity || !isSupportedModel(identity.model)) return null;
-      return {
-        id: deviceId(host, port),
-        name: `${identity.model} ${identity.serial ?? ''} (${host})`.replace('  ', ' '),
-        product: productFor(identity.model),
-        transport: { kind: identity.transport, host, ...(port ? { port } : {}) },
-      };
+  const key = stableKey({ addresses: pluginConfig.addresses ?? '', auto: autoDiscoveryOn(pluginConfig) });
+  if (finder.key !== key) {
+    finder = newFinder();
+    finder.key = key;
+  }
+  const state = finder;
+  const due = Date.now() - state.refreshedAt >= discoveryNetwork.refreshMs;
+  if (!state.running && due) {
+    state.running = refreshDevices(state, pluginConfig)
+      .catch((err) => console.log(`[discovery] ${err?.message ?? err}`))
+      .finally(() => {
+        state.running = null;
+      });
+  }
+  // only the very first look is waited for; after that the list is always to hand
+  if (state.refreshedAt === 0 && state.running) await state.running;
+  return state.devices;
+}
+
+async function refreshDevices(state, pluginConfig) {
+  // -- addresses typed into the settings
+  const typed = parseAddresses(pluginConfig.addresses);
+  const typedDevices = await Promise.all(
+    typed.map(async ({ host, port }) => {
+      const cacheKey = `${host}:${port ?? ''}`;
+      const cached = state.identities.get(cacheKey);
+      const fresh = cached && Date.now() - cached.at < (cached.identity ? IDENTITY_TTL_MS : discoveryNetwork.refreshMs);
+      let entry = cached;
+      if (!busyHosts.has(host) && !fresh) {
+        const identity = await probe({ host, port });
+        entry = { at: Date.now(), identity: identity && isSupportedModel(identity.model) ? identity : null };
+        state.identities.set(cacheKey, entry);
+      }
+      return entry?.identity ? describe(entry.identity, host, port, entry.identity.transport) : null;
     })
   );
-  return found.filter(Boolean);
+  const typedHosts = new Set(typed.map((t) => t.host));
+
+  // -- the network
+  const auto = autoDiscoveryOn(pluginConfig);
+  const nics = auto ? (discoveryNetwork.nics ?? listNics()) : [];
+  const answered = new Map(); // host -> { port, nic }
+  await Promise.all(
+    nics.map(async (nic) => {
+      const found = await broadcastPortmap(nic, { portmapPort: discoveryNetwork.portmapPort });
+      for (const [host, port] of found) if (!answered.has(host)) answered.set(host, { port, nic });
+    })
+  );
+  await takeAnswers(state, answered, typedHosts);
+
+  const publish = () => {
+    const fromNetwork = [...state.found.values()].map((f) => f.device);
+    state.devices = [...typedDevices.filter(Boolean), ...fromNetwork];
+  };
+  publish();
+  state.refreshedAt = Date.now();
+
+  // -- the fallback, when a broadcast gets nowhere: knock on each address of
+  // the /24. Done after the list above is published, so nobody waits on it.
+  if (auto && nics.length && state.found.size === 0 && Date.now() - state.lastScanAt >= SCAN_EVERY_MS) {
+    state.lastScanAt = Date.now();
+    const knocked = new Map();
+    await Promise.all(
+      nics.map(async (nic) => {
+        for (const host of await scanPortmap(nic, { portmapPort: discoveryNetwork.portmapPort })) {
+          if (!knocked.has(host)) knocked.set(host, { port: undefined, nic });
+        }
+      })
+    );
+    if (knocked.size) {
+      await takeAnswers(state, knocked, typedHosts);
+      publish();
+    }
+  }
+}
+
+/** Work out which of the addresses that answered are ours, and keep the list of found analyzers current. */
+async function takeAnswers(state, answered, typedHosts) {
+  await Promise.all(
+    [...answered].map(async ([host, { port, nic }]) => {
+      if (typedHosts.has(host)) return; // listed under its typed address already
+      if (busyHosts.has(host)) return; // open here: leave it be, and leave it listed
+      const cached = state.identities.get(host);
+      const ttl = cached?.identity ? IDENTITY_TTL_MS : NOT_OURS_TTL_MS;
+      let entry = cached && Date.now() - cached.at < ttl ? cached : null;
+      if (!entry) {
+        const identity = await identify(host, { port, localAddress: nic.address });
+        entry = { at: Date.now(), identity: identity && isSupportedModel(identity.model) ? identity : null };
+        state.identities.set(host, entry);
+      }
+      if (entry.identity) {
+        const known = state.found.has(host);
+        state.found.set(host, { device: describe(entry.identity, host, null, 'vxi11'), misses: 0 });
+        if (!known) console.log(`[discovery] found ${entry.identity.model} at ${host}`);
+      }
+    })
+  );
+  // an analyzer that has stopped answering leaves the list after a couple of rounds
+  for (const [host, entry] of state.found) {
+    if (answered.has(host) || busyHosts.has(host)) {
+      entry.misses = 0;
+    } else if ((entry.misses += 1) > MISSES_ALLOWED) {
+      state.found.delete(host);
+      state.identities.delete(host);
+    }
+  }
 }
 
 export function createSpectrumAnalyzerAdapter(device, pluginConfig) {
@@ -209,6 +365,7 @@ class SHA850AAdapter {
       );
     }
     this.instrument = instrument;
+    markBusy(this.host, +1); // discovery leaves an open analyzer alone
     // a freshly opened analyzer has had nothing applied: forget what the last
     // one was set to, so every setting is sent again and none is assumed
     this.sameResult = new Set();
@@ -219,6 +376,7 @@ class SHA850AAdapter {
       await instrument.prepare();
     } catch (err) {
       this.instrument = null;
+      markBusy(this.host, -1);
       await instrument.close();
       throw new Error(
         `The ${identity.model} at ${this.host} answered but could not be set up for sweeping: ${err.message}`
@@ -735,6 +893,7 @@ class SHA850AAdapter {
     const instrument = this.instrument;
     this.instrument = null;
     if (!instrument) return;
+    markBusy(this.host, -1);
     await this.exclusive(async () => {
       if (instrument.connected) await instrument.setContinuous(true).catch(() => {});
       await instrument.close();
@@ -802,9 +961,11 @@ function addressOf(device) {
       connection,
     };
   }
+  // a device the plugin found carries no typed address: it is in the id
   const match = /^net:(.+?)(?::(\d+))?$/.exec(device?.id ?? '');
   if (match) {
-    return { host: match[1], port: match[2] ? Number(match[2]) : null, connection };
+    const port = Number(match[2] ?? config.port);
+    return { host: match[1], port: Number.isInteger(port) && port > 0 ? port : null, connection };
   }
   throw new Error(
     `device ${device?.id} has no address: set "IP address" in its configuration`

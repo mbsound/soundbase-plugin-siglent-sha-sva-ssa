@@ -5,6 +5,9 @@ import { spawn } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { startFakeSHA850A } from '../driver/fake-sha850a.js';
 
+// tests must not go looking on whatever network this machine is on
+process.env.SIGLENT_DISCOVERY = 'off';
+
 const main = fileURLToPath(new URL('../main.js', import.meta.url));
 
 test('a child plugin boots, opens a configured analyzer, and serves a sweep', { timeout: 20_000 }, async (t) => {

@@ -2,7 +2,7 @@
   "manifestVersion": 1,
   "id": "siglent-sha-sva-ssa",
   "name": "Siglent Spectrum Analyzers",
-  "version": "0.1.6",
+  "version": "0.1.7",
   "license": "MIT",
   "platforms": [
     "darwin-arm64",
@@ -432,10 +432,17 @@
   ],
   "pluginConfigFields": [
     {
+      "id": "autoDiscover",
+      "type": "checkbox",
+      "label": "Find analyzers automatically",
+      "default": true,
+      "help": "Looks for Siglent analyzers on the networks this computer is connected to, while SoundBase is listing devices. Turn it off on a show network where no extra traffic is wanted; analyzers can still be added by address."
+    },
+    {
       "id": "addresses",
       "type": "textinput",
       "label": "Analyzer addresses",
-      "help": "IP addresses or hostnames of Siglent analyzers on the show network, separated by commas. Each one is probed while SoundBase is looking for devices. You can also add a unit by address from the device picker instead."
+      "help": "IP addresses or hostnames of Siglent analyzers, separated by commas. Needed only for an analyzer that is not found automatically, such as one on another network. You can also add a unit by address from the device picker instead."
     }
   ],
   "stateKeys": [],

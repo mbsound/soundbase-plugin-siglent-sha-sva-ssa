@@ -82,7 +82,7 @@ Siglent driver installed separately.
 
 1. Quit SoundBase Desktop.
 2. Open the [GitHub Releases page](https://github.com/mbsound/soundbase-plugin-siglent-sha-sva-ssa/releases/latest)
-   and download `siglent-sha-sva-ssa-0.1.6.zip` from **Assets**. Do not use the
+   and download `siglent-sha-sva-ssa-0.1.7.zip` from **Assets**. Do not use the
    automatically generated **Source code** archives: they do not include the
    dependencies needed to run the plugin.
 3. Extract the zip. It contains a `siglent-sha-sva-ssa-pack` folder; rename that
@@ -111,14 +111,39 @@ Siglent driver installed separately.
 To remove the test installation, quit SoundBase Desktop and remove the
 `siglent-sha-sva-ssa` folder from the plugins directory.
 
+## Finding analyzers
+
+While SoundBase is listing devices, the plugin looks for analyzers on every
+network the computer is connected to, the way NI-VISA does: it broadcasts a
+VXI-11 "who is there?" and asks each instrument that answers for its identity.
+Supported Siglent models are offered in the device list; anything else is
+ignored. If the broadcast gets no answer (some switches and Wi-Fi bridges drop
+broadcasts), it tries each address of the computer's own /24 once a minute
+instead.
+
+- It only reaches the networks the computer is directly on. An analyzer
+  behind a router is added by address, or listed under **Analyzer addresses**
+  in the plugin's settings.
+- The network is asked every 15 seconds while the device list is open, not
+  continuously, and an analyzer that is in use is never asked anything.
+- **Find analyzers automatically** in the plugin's settings turns it off, for
+  a show network where no extra traffic is wanted.
+- On Windows the first search may bring up a firewall prompt for SoundBase.
+
+Not yet seen on a real Siglent: these analyzers do serve VXI-11, but whether
+they answer the broadcast is unconfirmed. The address-by-address fallback
+covers it if they do not.
+
 ## Connect and test a real analyzer
 
 1. Connect the analyzer and computer to a reachable network and note the
    analyzer's IP address under **System > Interface > LAN**. Confirm the
    analyzer model and firmware under its system information screen.
 2. Open a SoundBase project, then open **Live Scan Data Settings** from the
-   gear beside the plot's **Live** button. Select the exact analyzer model
-   under **Select a device**. Enter its IP address, leave **Connection** on
+   gear beside the plot's **Live** button. An analyzer on the same network
+   should appear under **Select a device** by itself, named with its model,
+   serial number and address; pick it. If it does not appear, select the
+   exact analyzer model, enter its IP address, leave **Connection** on
    **Automatic** and leave **Port** blank, then save.
 3. Set a suitable frequency range and start **Live**. Compare the trace and
    its frequency and amplitude with the analyzer's screen. Change RBW, VBW,
@@ -183,6 +208,10 @@ npm test          # the whole stack against the fake analyzer
 SOAK_MS=60000 npm test   # the same, with a one-minute SoundBase-style soak per analyzer
 npm run smoke     # boots main.js the way SoundBase does
 ```
+
+Set `SIGLENT_DISCOVERY=off` to keep any of these from searching the network
+the machine is on; the tests and CI set it themselves, and use a stand-in
+network on the loopback interface.
 
 To load it in SoundBase Desktop from this folder, quit the app and start it
 with `SB_PLUGIN_DIRS` set to the folder that contains this one. See
