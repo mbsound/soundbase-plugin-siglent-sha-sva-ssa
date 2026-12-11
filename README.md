@@ -82,7 +82,7 @@ Siglent driver installed separately.
 
 1. Quit SoundBase Desktop.
 2. Open the [GitHub Releases page](https://github.com/mbsound/soundbase-plugin-siglent-sha-sva-ssa/releases/latest)
-   and download `siglent-sha-sva-ssa-0.1.8.zip` from **Assets**. Do not use the
+   and download `siglent-sha-sva-ssa-0.1.9.zip` from **Assets**. Do not use the
    automatically generated **Source code** archives: they do not include the
    dependencies needed to run the plugin.
 3. Extract the zip. It contains a `siglent-sha-sva-ssa-pack` folder; rename that
@@ -110,6 +110,35 @@ Siglent driver installed separately.
 
 To remove the test installation, quit SoundBase Desktop and remove the
 `siglent-sha-sva-ssa` folder from the plugins directory.
+
+## Giving the analyzer back
+
+When the plugin connects it reads the analyzer's own settings before changing
+anything: span, RBW, VBW, sweep time, sweep rule, reference level, attenuation,
+preamp, detector, point count where it can be set, and whether it was sweeping.
+
+- **When a scan stops** the analyzer's sweep stops and its front panel is
+  freed. Ten seconds later, if no scan has started, its own settings go back
+  on and it sweeps as it did before. Starting again inside those ten seconds
+  carries on with nothing restored.
+- **Starting a scan after that** reads the analyzer's settings afresh, so a
+  change made on the front panel in the meantime is what gets put back next
+  time, then puts SoundBase's settings back on.
+- **Disconnecting** puts the analyzer's own settings back straight away.
+- If a setting does not come back, the plugin log names it.
+
+An analyzer found with its sweep already stopped was left that way by a
+session that never gave it back (a crash, a pulled cable). Its settings are
+SoundBase's, so the plugin only sets it sweeping again. The instrument mode,
+trace type and amplitude unit are not restored.
+
+A Siglent under remote control locks its keys until someone presses **Esc**.
+The plugin frees the front panel with the VXI-11 "go to local" call, so that
+applies to the **Automatic** and **VXI-11** connections; the SCPI socket has no
+equivalent and Siglent documents no command for it.
+
+Restoring settings follows Ic3burG/soundbase-plugin-siglent-ssa, which checked
+it on an SSA3021X. Neither part is confirmed yet on the other models.
 
 ## Finding analyzers
 

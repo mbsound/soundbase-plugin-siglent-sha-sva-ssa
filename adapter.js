@@ -124,6 +124,13 @@ const isNum = (v) => typeof v === 'number' && Number.isFinite(v);
 // questions is not something to do to an instrument in the middle of a scan.
 
 const DISCOVERY_REFRESH_MS = 15_000;
+/** how long after a scan stops the analyzer gets its own settings back */
+export const IDLE_RESTORE_MS = 10_000;
+let idleRestoreMs = IDLE_RESTORE_MS;
+/** Tests only: shorten the wait before a stopped analyzer is given back. */
+export const setIdleRestoreMsForTests = (ms) => {
+  idleRestoreMs = ms ?? IDLE_RESTORE_MS;
+};
 /** How long an answer to "who is at this address?" is trusted. */
 const IDENTITY_TTL_MS = 5 * 60_000;
 const NOT_OURS_TTL_MS = 60_000;
@@ -316,6 +323,13 @@ class SHA850AAdapter {
     this.sweepRun = 0;
     /** the refusals last written to the log, so the same line is not repeated every apply */
     this.refusedLogged = '';
+    this.handBackLogged = '';
+    /** the analyzer's own settings, read before SoundBase changed any */
+    this.snapshot = null;
+    /** true once the analyzer has its own settings back and is the user's again */
+    this.restored = false;
+    this.idleTimer = null;
+    this.lastRequest = null;
     this.sweeping = false;
     this.lock = Promise.resolve();
     /** assigned by the shell */
@@ -372,8 +386,21 @@ class SHA850AAdapter {
     this.resultKey = null;
     this.effective = null;
     this.refusedLogged = '';
+    this.handBackLogged = '';
     try {
-      await instrument.prepare();
+      this.snapshot = null;
+      this.restored = false;
+      this.lastRequest = null;
+      await instrument.prepare({
+        beforeChanges: async () => {
+          this.snapshot = await instrument.readSettings().catch((err) => {
+            console.log(
+              `[net:${this.host}] could not read the analyzer's own settings, so they will not be put back: ${err.message}`
+            );
+            return null;
+          });
+        },
+      });
     } catch (err) {
       this.instrument = null;
       markBusy(this.host, -1);
@@ -481,6 +508,8 @@ class SHA850AAdapter {
       // re-sending settings still puts right an analyzer someone has changed
       // from its front panel.
       const request = stableKey(cfg);
+      this.lastRequest = cfg;
+      if (this.restored) await this.#reclaim();
       if (
         this.effective &&
         this.sameResult.has(request) &&
@@ -500,7 +529,16 @@ class SHA850AAdapter {
         this.requestLogged = request;
         console.log(`[net:${this.host}] requested ${request}`);
       }
-      const applied = await this.#applyConfig(cfg);
+      let applied;
+      try {
+        applied = await this.#applyConfig(cfg);
+      } finally {
+        // with no scan running the analyzer is given back after a wait, even
+        // when the apply failed part-way
+        if (!this.sweeping) this.#armIdleTimer();
+      }
+      // settings sent while no scan is running lock the front panel again
+      if (!this.sweeping) await this.#handBack(this.instrument, 'settings applied with no scan running');
       const result = stableKey(applied);
       if (result !== this.resultKey) {
         this.resultKey = result;
@@ -713,8 +751,15 @@ class SHA850AAdapter {
    */
   async startSweep(onTrace) {
     if (this.sweeping) return;
+    this.#clearIdleTimer();
     await this.exclusive(async () => {
       const instrument = this.#requireInstrument();
+      // given back since the last scan: take it again with the last settings
+      // SoundBase asked for, which it will not send a second time
+      if (this.restored) {
+        await this.#reclaim();
+        if (this.lastRequest) await this.#applyConfig(this.lastRequest);
+      }
       await instrument.setContinuous(true);
       await instrument.restartSweep();
       this.#resetPace();
@@ -882,20 +927,113 @@ class SHA850AAdapter {
     this.previousTrace = null;
     const instrument = this.instrument;
     if (!wasSweeping || !instrument?.connected) return;
-    await this.exclusive(() => instrument.setContinuous(false)).catch((err) => {
-      console.log(`[net:${this.host}] could not stop the analyzer sweeping: ${err.message}`);
+    await this.exclusive(async () => {
+      await instrument.setContinuous(false).catch((err) => {
+        console.log(`[net:${this.host}] could not stop the analyzer sweeping: ${err.message}`);
+      });
+      await this.#handBack(instrument, 'scan stopped');
     });
+    this.#armIdleTimer();
+  }
+
+  /**
+   * Give the analyzer's front panel back. Without this it shows its
+   * remote-control lock until someone presses Esc on it. Never throws.
+   */
+  async #handBack(instrument, when) {
+    if (!instrument?.connected) return;
+    let outcome;
+    try {
+      outcome = (await instrument.releaseToLocal())
+        ? 'front panel handed back'
+        : 'no way to hand the front panel back over this connection';
+    } catch (err) {
+      outcome = `the analyzer would not hand its front panel back (${err.message})`;
+    }
+    const line = `${when}: ${outcome}`;
+    if (this.handBackLogged !== line) console.log(`[net:${this.host}] ${line}`);
+    this.handBackLogged = line;
+  }
+
+  #clearIdleTimer() {
+    if (this.idleTimer) clearTimeout(this.idleTimer);
+    this.idleTimer = null;
+  }
+
+  /** With no scan running, the analyzer gets its own settings back after a wait. */
+  #armIdleTimer() {
+    this.#clearIdleTimer();
+    if (!this.instrument) return;
+    this.idleTimer = setTimeout(() => {
+      this.idleTimer = null;
+      const instrument = this.instrument;
+      this.exclusive(async () => {
+        if (this.sweeping || this.restored || this.instrument !== instrument) return;
+        await this.#giveBack(instrument, 'no scan for a while');
+      }).catch(() => {});
+    }, idleRestoreMs);
+    this.idleTimer.unref?.();
+  }
+
+  /**
+   * Put the analyzer back as it was found and free its front panel. Run inside
+   * exclusive(). Never throws: whatever goes wrong, the analyzer is at least
+   * left sweeping.
+   *
+   * Settings found with the sweep stopped were left by a session that never
+   * gave the analyzer back (a crash, a pulled cable): they are SoundBase's own,
+   * so only the sweep is turned back on.
+   */
+  async #giveBack(instrument, when) {
+    if (!instrument?.connected) return;
+    this.restored = true;
+    const snapshot = this.snapshot;
+    try {
+      if (!snapshot || snapshot.continuous === false) {
+        await instrument.setContinuous(true);
+        console.log(`[net:${this.host}] ${when}: the analyzer is sweeping again on the settings it has`);
+      } else {
+        const differences = await instrument.restoreSettings(snapshot);
+        console.log(
+          differences.length
+            ? `[net:${this.host}] ${when}: the analyzer's own settings were put back, except: ${differences.join('; ')}`
+            : `[net:${this.host}] ${when}: the analyzer's own settings were put back`
+        );
+      }
+    } catch (err) {
+      console.log(`[net:${this.host}] ${when}: could not put the analyzer's own settings back: ${err.message}`);
+      if (instrument.connected) await instrument.setContinuous(true).catch(() => {});
+    }
+    await this.#handBack(instrument, when);
+  }
+
+  /**
+   * Take the analyzer again after it was given back: whatever is on it now,
+   * front-panel changes included, is what gets put back next time. Run inside
+   * exclusive().
+   */
+  async #reclaim() {
+    const instrument = this.#requireInstrument();
+    this.snapshot = await instrument.readSettings().catch(() => this.snapshot);
+    this.restored = false;
+    await instrument.takeOver();
+    // the analyzer holds its own settings now, not the ones last applied
+    this.effective = null;
+    this.sameResult = new Set();
+    this.resultKey = null;
   }
 
   /** Release the instrument, sweeping again for whoever picks it up next. */
   async close() {
     this.sweeping = false;
+    this.#clearIdleTimer();
     const instrument = this.instrument;
     this.instrument = null;
     if (!instrument) return;
     markBusy(this.host, -1);
     await this.exclusive(async () => {
-      if (instrument.connected) await instrument.setContinuous(true).catch(() => {});
+      if (this.restored) await this.#handBack(instrument, 'disconnected');
+      else await this.#giveBack(instrument, 'disconnected');
       await instrument.close();
     });
   }

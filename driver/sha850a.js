@@ -336,6 +336,20 @@ export class SHA850A {
     return { manufacturer, model: normalizeModel(model), serial, firmware };
   }
 
+  /**
+   * Hand the front panel back, so the analyzer does not sit showing its
+   * remote-control lock until someone presses Esc. Siglent documents no SCPI
+   * command for this; VXI-11 has a call for it (device_local), the same one
+   * VISA sends. Resolves true when the analyzer accepted it, false when this
+   * connection has no way to ask (the SCPI socket). UNVERIFIED on hardware.
+   */
+  async releaseToLocal() {
+    const link = this.#link;
+    if (!link?.connected || this.transport !== 'vxi11') return false;
+    await link.local();
+    return true;
+  }
+
   /** Drop the connection. Never throws. */
   async close() {
     const link = this.#link;
@@ -390,7 +404,7 @@ export class SHA850A {
    * setContinuous(). Frequency, amplitude and bandwidth settings are left
    * alone until asked for.
    */
-  async prepare() {
+  async prepare({ beforeChanges } = {}) {
     // the SHA850A is also a cable tester, VNA and modulation analyzer; none of
     // the commands below mean anything outside spectrum analyzer mode
     // No *OPC? anywhere in this driver: the firmware history lists "SCPI
@@ -410,6 +424,8 @@ export class SHA850A {
       await this.#write(`:INST:MEAS ${this.profile.plainMeasurement}`);
       await this.#waitFor(':INST:MEAS?', plain, MODE_SWITCH_TIMEOUT_MS);
     }
+    // in the right mode, and nothing of the user's changed yet
+    await beforeChanges?.();
     await this.#write(':FORM ASC');
     await this.#write(':UNIT:POW DBM');
     // clear-write: the LabVIEW driver spells it :TRAC:MODE, the SHA850A manual
@@ -633,6 +649,87 @@ export class SHA850A {
     return Math.max(1, Math.round(seconds * 1000));
   }
 
+  // -- the user's own settings ----------------------------------------------
+
+  /**
+   * Everything this driver changes, as the analyzer has it now, so it can be
+   * put back when the analyzer is handed back. The idea and the write order
+   * are from Ic3burG/soundbase-plugin-siglent-ssa, which checked them on an
+   * SSA3021X. Not covered: the instrument mode, the trace's clear-write type
+   * and the amplitude unit, which stay as SoundBase needs them.
+   */
+  async readSettings() {
+    const range = await this.getFrequencyRange();
+    const settings = {
+      startHz: range.startHz,
+      stopHz: range.stopHz,
+      rbwAuto: await this.#queryBool(':BWID:RES:AUTO?'),
+      rbwHz: await this.#queryNumber(':BWID:RES?'),
+      vbwAuto: await this.#queryBool(':BWID:VID:AUTO?'),
+      vbwHz: await this.#queryNumber(':BWID:VID?'),
+      sweepTimeAuto: await this.#queryBool(':SWE:TIME:AUTO?'),
+      sweepTimeS: await this.#queryNumber(':SWE:TIME?'),
+      preamp: await this.#queryBool(':POW:GAIN?'),
+      attenAuto: await this.#queryBool(':POW:ATT:AUTO?'),
+      attenDb: await this.#queryNumber(':POW:ATT?'),
+      refLevelDbm: await this.getRefLevel(),
+      detector: (await this.#query(':DET:TRAC1?')).toUpperCase(),
+      sweepSpeed: (await this.#query(':SWE:SPE?')).toUpperCase(),
+      continuous: await this.#queryBool(':INIT:CONT?'),
+    };
+    if (!this.profile.fixedPointCount) settings.pointCount = await this.getPointCount();
+    return settings;
+  }
+
+  /**
+   * Write settings from readSettings() back. Preamp, then attenuation, then
+   * reference level, because the analyzer caps the reference level by the
+   * other two; continuous sweep last, so nothing restarts mid-change.
+   */
+  async writeSettings(s) {
+    const onOff = (b) => (b ? 'ON' : 'OFF');
+    const now = await this.getFrequencyRange();
+    const edges = [`:FREQ:STAR ${Math.round(s.startHz)}`, `:FREQ:STOP ${Math.round(s.stopHz)}`];
+    // widen first, so start is never momentarily above stop
+    if (s.stopHz > now.stopHz) edges.reverse();
+    for (const command of edges) await this.#write(command);
+    if (s.pointCount && !this.profile.fixedPointCount) await this.#write(`:SWE:POIN ${s.pointCount}`);
+    await this.#write(`:BWID:RES:AUTO ${onOff(s.rbwAuto)}`);
+    if (!s.rbwAuto) await this.#write(`:BWID:RES ${s.rbwHz}`);
+    await this.#write(`:BWID:VID:AUTO ${onOff(s.vbwAuto)}`);
+    if (!s.vbwAuto) await this.#write(`:BWID:VID ${s.vbwHz}`);
+    await this.#write(`:SWE:SPE ${s.sweepSpeed.startsWith('ACC') ? 'ACCU' : 'NORM'}`);
+    await this.#write(`:SWE:TIME:AUTO ${onOff(s.sweepTimeAuto)}`);
+    if (!s.sweepTimeAuto && s.sweepTimeS > 0) await this.#write(`:SWE:TIME ${s.sweepTimeS}`);
+    await this.#write(`:POW:GAIN ${onOff(s.preamp)}`);
+    await this.#write(`:POW:ATT:AUTO ${onOff(s.attenAuto)}`);
+    if (!s.attenAuto) await this.#write(`:POW:ATT ${s.attenDb}`);
+    await this.#write(`:DISP:WIND:TRAC:Y:SCAL:RLEV ${Number(s.refLevelDbm).toFixed(2)}`);
+    if (/^[A-Z]+$/.test(s.detector)) await this.#write(`:DET:TRAC1 ${s.detector}`);
+    await this.#write(`:INIT:CONT ${onOff(s.continuous)}`);
+    await this.#write('*CLS');
+  }
+
+  /**
+   * Put settings back, read them again and compare; one more try if anything
+   * differs. Resolves with what still differs, in words; empty when all of it
+   * took.
+   */
+  async restoreSettings(s) {
+    let differences = [];
+    for (let attempt = 0; attempt < 2; attempt++) {
+      await this.writeSettings(s);
+      differences = settingsDifferences(s, await this.readSettings());
+      if (!differences.length) break;
+    }
+    return differences;
+  }
+
+  /** After a hand-back the sweep time may be fixed by hand again; couple it. */
+  async takeOver() {
+    await this.#write(':SWE:TIME:AUTO ON');
+  }
+
   // -- sweeping --------------------------------------------------------------
 
   /**
@@ -643,6 +740,37 @@ export class SHA850A {
   async readTrace() {
     return parseTrace(await this.#query(':TRAC? 1'));
   }
+}
+
+/** What differs between the settings wanted and the settings read, in words. */
+export function settingsDifferences(want, got) {
+  const out = [];
+  const near = (a, b) => Math.abs(a - b) <= 1e-6 * Math.max(Math.abs(a), Math.abs(b), 1);
+  const number = (label, a, b, unit) => {
+    if (!near(a, b)) out.push(`${label} is ${b} ${unit}, was ${a} ${unit}`);
+  };
+  const flag = (label, a, b) => {
+    if (a !== b) out.push(`${label} is ${b ? 'on' : 'off'}, was ${a ? 'on' : 'off'}`);
+  };
+  number('start frequency', want.startHz, got.startHz, 'Hz');
+  number('stop frequency', want.stopHz, got.stopHz, 'Hz');
+  if (want.pointCount) number('points', want.pointCount, got.pointCount, '');
+  flag('auto RBW', want.rbwAuto, got.rbwAuto);
+  if (!want.rbwAuto) number('RBW', want.rbwHz, got.rbwHz, 'Hz');
+  flag('auto VBW', want.vbwAuto, got.vbwAuto);
+  if (!want.vbwAuto) number('VBW', want.vbwHz, got.vbwHz, 'Hz');
+  flag('auto sweep time', want.sweepTimeAuto, got.sweepTimeAuto);
+  if (!want.sweepTimeAuto) number('sweep time', want.sweepTimeS, got.sweepTimeS, 's');
+  flag('preamp', want.preamp, got.preamp);
+  flag('auto attenuation', want.attenAuto, got.attenAuto);
+  if (!want.attenAuto) number('attenuation', want.attenDb, got.attenDb, 'dB');
+  number('reference level', want.refLevelDbm, got.refLevelDbm, 'dBm');
+  if (want.detector !== got.detector) out.push(`detector is ${got.detector}, was ${want.detector}`);
+  if (want.sweepSpeed.slice(0, 3) !== got.sweepSpeed.slice(0, 3)) {
+    out.push(`sweep rule is ${got.sweepSpeed}, was ${want.sweepSpeed}`);
+  }
+  flag('continuous sweep', want.continuous, got.continuous);
+  return out;
 }
 
 /**

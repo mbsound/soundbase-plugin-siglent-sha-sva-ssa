@@ -18,6 +18,7 @@ const CREATE_LINK = 10;
 const DEVICE_WRITE = 11;
 const DEVICE_READ = 12;
 const DEVICE_CLEAR = 15;
+const DEVICE_LOCAL = 17;
 const DESTROY_LINK = 23;
 const REASON_END = 4;
 const ERR_IO_TIMEOUT = 15;
@@ -87,6 +88,11 @@ export async function startFakeSHA850A({
     /** canonical headers (e.g. 'SWE:SPE') this unit answers with an execution error */
     refuses: [],
     opcQueries: 0,
+    /** true while the front panel is locked out by remote control */
+    remote: false,
+    localCalls: 0,
+    /** set to make this unit refuse device_local, as one without it would */
+    noLocal: false,
     restartCount: 0,
     /** when the sweep restarted by the last :INIT will be complete */
     freshAt: 0,
@@ -291,6 +297,7 @@ async function handleCall(message, session, state, socket) {
       reply(socket, call.xid, 0, ints(0, 1, 0, 4096));
       return;
     case DEVICE_WRITE: {
+      state.remote = true;
       call.i32();
       call.u32();
       call.u32();
@@ -336,6 +343,15 @@ async function handleCall(message, session, state, socket) {
     case DEVICE_CLEAR:
       session.input = '';
       session.output = []; // replies still being worked out land in the old array
+      reply(socket, call.xid, 0, ints(0));
+      return;
+    case DEVICE_LOCAL:
+      if (state.noLocal) {
+        reply(socket, call.xid, 0, ints(8)); // operation not supported
+        return;
+      }
+      state.localCalls++;
+      state.remote = false;
       reply(socket, call.xid, 0, ints(0));
       return;
     case DESTROY_LINK:
@@ -525,7 +541,9 @@ async function execute(raw, state) {
       state.sweepTimeAuto = onOff(arg);
       return undefined;
     case 'SWE:TIME':
-      return isQuery ? sci(sweepTimeSeconds(state)) : undefined;
+      if (isQuery) return sci(state.sweepTimeAuto || !state.manualSweepS ? sweepTimeSeconds(state) : state.manualSweepS);
+      state.manualSweepS = parseNumber(arg);
+      return undefined;
     case 'SWE:SPE':
       if (isQuery) return state.sweepSpeed;
       state.sweepSpeed = arg.toUpperCase().startsWith('ACCU') ? 'ACCU' : 'NORM';

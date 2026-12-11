@@ -28,6 +28,7 @@ const CREATE_LINK = 10;
 const DEVICE_WRITE = 11;
 const DEVICE_READ = 12;
 const DEVICE_CLEAR = 15;
+const DEVICE_LOCAL = 17;
 const DESTROY_LINK = 23;
 
 const RPC_CALL = 0;
@@ -546,6 +547,25 @@ export class Vxi11Client {
       const r = await this.#rpc.call(DEVICE_CLEAR, args, this.ioTimeoutMs + 1_000);
       const error = r.i32();
       if (error !== 0) throw new Vxi11Error(error, 'device_clear');
+    });
+  }
+
+  /**
+   * device_local: give the instrument's front panel back to whoever is
+   * standing at it. Any later write puts it under remote control again.
+   */
+  local() {
+    return this.#serial(async () => {
+      this.#requireLink();
+      const args = new XdrWriter()
+        .i32(this.#lid)
+        .u32(0) // flags
+        .u32(0) // lock_timeout
+        .u32(this.ioTimeoutMs)
+        .toBuffer();
+      const r = await this.#rpc.call(DEVICE_LOCAL, args, this.ioTimeoutMs + 1_000);
+      const error = r.i32();
+      if (error !== 0) throw new Vxi11Error(error, 'device_local');
     });
   }
 

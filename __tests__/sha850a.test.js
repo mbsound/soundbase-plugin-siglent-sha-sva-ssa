@@ -972,7 +972,8 @@ test('opening prepares the instrument and reports capabilities from it', async (
   // spectrum analyzer mode, single sweep, ASCII dBm traces in clear-write
   assert.equal(instrument.state.mode, 'SA');
   // opening does not start or stop anything: that is start and stop's job
-  assert.ok(!instrument.state.commandLog.some((c) => /INIT:CONT/i.test(c)));
+  // asked about (to put it back later), never set
+  assert.ok(!instrument.state.commandLog.some((c) => /INIT:CONT(?!\?)/i.test(c)));
   // :TRAC1:MODE (LabVIEW driver) is unknown to this fake, :TRAC1:TYPE (manual)
   // is not; either way clear-write is set and no error is left behind
   assert.equal(instrument.state.traceType, 'WRIT');
