@@ -163,11 +163,15 @@ test('a network with nothing on it, or no network at all, is an empty answer and
   assert.equal(await identify(HOST, { port: 1, timeoutMs: 300 }), null);
 });
 
-test('a found analyzer needs nothing typed in: no address field is mandatory', async () => {
-  // SoundBase refuses to scan while a mandatory field is empty ("Fill in IP
-  // address"), and a found analyzer's address is already in its id.
+test('the live scan list offers real analyzers only, not one by-address entry per model', async () => {
+  // SoundBase adds an "(by address)" entry for every product of a plugin whose
+  // device fields include one called `host`: 18 entries for this plugin. With
+  // no such field the list holds only analyzers that were found or typed into
+  // the plugin's Analyzer addresses setting, each of which carries its address
+  // in its id.
   const { readFile } = await import('node:fs/promises');
   const manifest = JSON.parse(await readFile(new URL('../soundbase-plugin.json', import.meta.url), 'utf8'));
-  const mandatory = manifest.deviceConfigFields.filter((f) => f.required).map((f) => f.id);
-  assert.deepEqual(mandatory, []);
+  assert.ok(!manifest.deviceConfigFields.some((f) => f.id === 'host'));
+  assert.deepEqual(manifest.deviceConfigFields.filter((f) => f.required).map((f) => f.id), []);
+  assert.ok(manifest.pluginConfigFields.some((f) => f.id === 'addresses'));
 });

@@ -1106,6 +1106,6 @@ function addressOf(device) {
     return { host: match[1], port: Number.isInteger(port) && port > 0 ? port : null, connection };
   }
   throw new Error(
-    `device ${device?.id} has no address: set "IP address" in its configuration`
+    `device ${device?.id} has no address: add the analyzer under Analyzer addresses in the plugin's settings`
   );
 }
