@@ -510,13 +510,12 @@ test('a trace that is not numbers fails the scan and says so', async () => {
 
 // --- every model in the driver's table, by platform ---------------------------
 
-test('the manifest declares exactly the models in the driver table', () => {
-  const declared = manifest.products.map((p) => p.deviceTypeId).sort();
-  assert.deepEqual(declared, Object.values(PRODUCTS).sort());
-  assert.equal(declared.length, 18);
-  for (const product of manifest.products) {
-    assert.equal(PRODUCTS[product.model.name], product.deviceTypeId, product.model.name);
-  }
+test('the manifest declares one product, and every model in the driver table uses it', () => {
+  // one product means one "(by address)" entry in SoundBase's device list,
+  // not one per model; the model is read from the analyzer on connect
+  assert.deepEqual(manifest.products.map((p) => p.deviceTypeId), [PRODUCT]);
+  assert.equal(Object.keys(PRODUCTS).length, 18);
+  for (const product of Object.values(PRODUCTS)) assert.equal(product, PRODUCT);
 });
 
 test('a Plus or -R model is recognised however its identity spells it', () => {
@@ -772,11 +771,14 @@ test('SoundBase can add and sweep an SVA1032X using its declared product', async
   }
 });
 
-test('an SVA1032X cannot be opened as an SVA1075X', async () => {
+test('the one product opens an SVA1032X and reports that model and its limits', async () => {
   const fake = await startFakeSHA850A({ family: 'SVA', identity: 'Siglent,SVA1032X,1,3.2', maxFrequencyHz: 3_200_000_000 });
-  const adapter = createSpectrumAnalyzerAdapter({ product: PRODUCT_SVA1075X, config: { host: HOST, port: fake.port, connection: 'socket' } });
+  const adapter = createSpectrumAnalyzerAdapter({ product: PRODUCT, config: { host: HOST, port: fake.port, connection: 'socket' } });
   try {
-    await assert.rejects(adapter.open(), /SVA1032X.*selected product/);
+    const opened = await adapter.open();
+    assert.equal(opened.identity.model, 'SVA1032X');
+    assert.equal(opened.capabilities.maxFrequencyHz, 3_200_000_000);
+    assert.equal(opened.capabilities.autoPointCount, true);
   } finally {
     await adapter.close();
     await fake.close();
@@ -877,20 +879,22 @@ test('an invalid point-count readback does not produce invented trace geometry',
   }
 });
 
-test('opening rejects a selected product that does not match the connected model', async () => {
-  const fake = await startFakeSHA850A({ identity: 'Siglent,SHA851A,123,1.8R10' });
+test('the one product opens an SHA851A and reports that model and its limits', async () => {
+  const fake = await startFakeSHA850A({ identity: 'Siglent,SHA851A,123,1.8R10', maxFrequencyHz: 3_600_000_000 });
   const adapter = createSpectrumAnalyzerAdapter({ product: PRODUCT, config: { host: HOST, port: fake.port, connection: 'socket' } });
   try {
-    await assert.rejects(adapter.open(), /SHA851A.*selected product/);
+    const opened = await adapter.open();
+    assert.equal(opened.identity.model, 'SHA851A');
+    assert.equal(opened.capabilities.maxFrequencyHz, 3_600_000_000);
   } finally {
     await adapter.close();
     await fake.close();
   }
 });
 
-test('an SHA861A cannot be opened as an SHA862A', async () => {
+test('a product this plugin does not declare is refused, whatever answers', async () => {
   const fake = await startFakeSHA850A({ identity: 'Siglent,SHA861A,123,1.6R10', maxFrequencyHz: 3_600_000_000 });
-  const adapter = createSpectrumAnalyzerAdapter({ product: PRODUCT_SHA862A, config: { host: HOST, port: fake.port, connection: 'socket' } });
+  const adapter = createSpectrumAnalyzerAdapter({ product: 'plugin:siglent-sha-sva-ssa/sha862a', config: { host: HOST, port: fake.port, connection: 'socket' } });
   try {
     await assert.rejects(adapter.open(), /SHA861A.*selected product/);
   } finally {

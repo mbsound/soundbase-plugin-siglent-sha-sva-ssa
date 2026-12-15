@@ -82,7 +82,7 @@ Siglent driver installed separately.
 
 1. Quit SoundBase Desktop.
 2. Open the [GitHub Releases page](https://github.com/mbsound/soundbase-plugin-siglent-sha-sva-ssa/releases/latest)
-   and download `siglent-sha-sva-ssa-0.1.10.zip` from **Assets**. Do not use the
+   and download `siglent-sha-sva-ssa-0.1.11.zip` from **Assets**. Do not use the
    automatically generated **Source code** archives: they do not include the
    dependencies needed to run the plugin.
 3. Extract the zip. It contains a `siglent-sha-sva-ssa-pack` folder; rename that
@@ -104,6 +104,12 @@ Siglent driver installed separately.
    0.1.1. Remove the old plugin folder, and add your analyzer again in any
    project that used it: SoundBase stores the plugin id with each device, so
    devices added under an earlier version are not carried over.
+
+   **Upgrading from 0.1.10 or earlier:** every supported model is now one
+   device type, **Siglent analyzer**, where each model used to be its own.
+   Pick your analyzer again in any project that used it: SoundBase stores the
+   device type with each device, so one saved under a per-model type is not
+   carried over.
 5. Start SoundBase Desktop. Open **Settings > Plugins**, find **Siglent
    Spectrum Analyzers**, and enable it if needed. Its log is available there
    if it does not start.
@@ -151,8 +157,8 @@ broadcasts), it tries each address of the computer's own /24 once a minute
 instead.
 
 - It only reaches the networks the computer is directly on. An analyzer
-  behind a router is listed under **Analyzer addresses** in the plugin's
-  settings, and then appears in the device list like one that was found.
+  behind a router is added with **Siglent analyzer (by address)** in the
+  device list, or listed under **Analyzer addresses** in the plugin's settings.
 - The network is asked every 15 seconds while the device list is open, not
   continuously, and an analyzer that is in use is never asked anything.
 - **Find analyzers automatically** in the plugin's settings turns it off, for
@@ -172,10 +178,10 @@ covers it if they do not.
    gear beside the plot's **Live** button. An analyzer on the same network
    should appear under **Select a device** by itself, named with its model,
    serial number and address; pick it, leave **Connection** on **Automatic**
-   and **Port** blank, and save. If it does not appear, open **Plugins**,
-   select this plugin, and enter the analyzer's IP address under **Settings >
-   Analyzer addresses**; it then appears in the list. The list has no
-   per-model "by address" entries: only analyzers that answer are shown.
+   and **Port** blank, and save. If it does not appear, pick **Siglent
+   analyzer (by address)**, enter the analyzer's IP address and save; the
+   plugin reads the model from the analyzer when it connects. There is one
+   by-address entry for every supported model, not one each.
 3. Set a suitable frequency range and start **Live**. Compare the trace and
    its frequency and amplitude with the analyzer's screen. Change RBW, VBW,
    detector, attenuation, preamp, reference level and point count; verify that

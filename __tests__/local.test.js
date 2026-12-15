@@ -19,7 +19,7 @@ const open = async (fake, connection) => {
   const adapter = createSpectrumAnalyzerAdapter(
     {
       id: `net:${HOST}`,
-      product: 'plugin:siglent-sha-sva-ssa/sva1015x',
+      product: 'plugin:siglent-sha-sva-ssa/siglent',
       config: { host: HOST, port: fake.port, connection },
     },
     {}

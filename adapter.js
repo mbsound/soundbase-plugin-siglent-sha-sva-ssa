@@ -24,19 +24,25 @@ import {
 } from './driver/sha850a.js';
 import { listNics, broadcastPortmap, scanPortmap, identify } from './driver/discovery.js';
 
-const PRODUCT_PREFIX = 'plugin:siglent-sha-sva-ssa/';
-/** model name as Siglent prints it -> product id, for every model in the driver's table */
+/**
+ * One product for every supported analyzer. SoundBase offers an "(by
+ * address)" entry per declared product, so a product per model put 18 of them
+ * in the live scan list. Which model a unit is comes from the unit itself, on
+ * connect, and its limits with it.
+ */
+export const PRODUCT = 'plugin:siglent-sha-sva-ssa/siglent';
+/** model name -> product, kept for callers that look a model up */
 export const PRODUCTS = Object.freeze(
-  Object.fromEntries(Object.values(MODELS).map((m) => [m.name, `${PRODUCT_PREFIX}${m.slug}`]))
+  Object.fromEntries(Object.values(MODELS).map((m) => [m.name, PRODUCT]))
 );
-export const PRODUCT = 'plugin:siglent-sha-sva-ssa/sha852a';
-export const PRODUCT_SHA851A = 'plugin:siglent-sha-sva-ssa/sha851a';
-export const PRODUCT_SHA861A = 'plugin:siglent-sha-sva-ssa/sha861a';
-export const PRODUCT_SHA862A = 'plugin:siglent-sha-sva-ssa/sha862a';
-export const PRODUCT_SVA1015X = 'plugin:siglent-sha-sva-ssa/sva1015x';
-export const PRODUCT_SVA1032X = 'plugin:siglent-sha-sva-ssa/sva1032x';
-export const PRODUCT_SVA1075X = 'plugin:siglent-sha-sva-ssa/sva1075x';
-const productFor = (model) => PRODUCTS[modelInfo(model)?.name];
+const productFor = (model) => (modelInfo(model) ? PRODUCT : undefined);
+// names from when each model was its own product; all the same product now
+export const PRODUCT_SHA851A = PRODUCT;
+export const PRODUCT_SHA861A = PRODUCT;
+export const PRODUCT_SHA862A = PRODUCT;
+export const PRODUCT_SVA1015X = PRODUCT;
+export const PRODUCT_SVA1032X = PRODUCT;
+export const PRODUCT_SVA1075X = PRODUCT;
 
 /** Above this, a live view is not live; tell the user why. */
 const SLOW_SWEEP_WARNING_MS = 10_000;

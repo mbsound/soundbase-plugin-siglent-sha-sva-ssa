@@ -2,7 +2,7 @@
   "manifestVersion": 1,
   "id": "siglent-sha-sva-ssa",
   "name": "Siglent Spectrum Analyzers",
-  "version": "0.1.10",
+  "version": "0.1.11",
   "license": "MIT",
   "platforms": [
     "darwin-arm64",
@@ -34,393 +34,19 @@
   },
   "products": [
     {
-      "deviceTypeId": "plugin:siglent-sha-sva-ssa/sha852a",
+      "deviceTypeId": "plugin:siglent-sha-sva-ssa/siglent",
       "manufacturer": {
         "id": "siglent",
         "name": "Siglent"
       },
       "model": {
-        "id": "sha852a",
-        "name": "SHA852A",
-        "displayName": "Siglent SHA852A (LAN, 7.5 GHz)"
-      },
-      "family": {
-        "id": "siglent-sha850a",
-        "name": "SHA850A"
-      },
-      "capabilities": {
-        "spectrumAnalyzer": true
-      },
-      "traits": {
-        "isSpectrumAnalyzer": true
-      }
-    },
-    {
-      "deviceTypeId": "plugin:siglent-sha-sva-ssa/sha851a",
-      "manufacturer": {
         "id": "siglent",
-        "name": "Siglent"
-      },
-      "model": {
-        "id": "sha851a",
-        "name": "SHA851A",
-        "displayName": "Siglent SHA851A (LAN, 3.6 GHz)"
+        "name": "Siglent Spectrum Analyzer",
+        "displayName": "Siglent analyzer"
       },
       "family": {
-        "id": "siglent-sha850a",
-        "name": "SHA850A"
-      },
-      "capabilities": {
-        "spectrumAnalyzer": true
-      },
-      "traits": {
-        "isSpectrumAnalyzer": true
-      }
-    },
-    {
-      "deviceTypeId": "plugin:siglent-sha-sva-ssa/sha861a",
-      "manufacturer": {
-        "id": "siglent",
-        "name": "Siglent"
-      },
-      "model": {
-        "id": "sha861a",
-        "name": "SHA861A",
-        "displayName": "Siglent SHA861A (LAN, 3.6 GHz)"
-      },
-      "family": {
-        "id": "siglent-sha860a",
-        "name": "SHA860A"
-      },
-      "capabilities": {
-        "spectrumAnalyzer": true
-      },
-      "traits": {
-        "isSpectrumAnalyzer": true
-      }
-    },
-    {
-      "deviceTypeId": "plugin:siglent-sha-sva-ssa/sha862a",
-      "manufacturer": {
-        "id": "siglent",
-        "name": "Siglent"
-      },
-      "model": {
-        "id": "sha862a",
-        "name": "SHA862A",
-        "displayName": "Siglent SHA862A (LAN, 7.5 GHz)"
-      },
-      "family": {
-        "id": "siglent-sha860a",
-        "name": "SHA860A"
-      },
-      "capabilities": {
-        "spectrumAnalyzer": true
-      },
-      "traits": {
-        "isSpectrumAnalyzer": true
-      }
-    },
-    {
-      "deviceTypeId": "plugin:siglent-sha-sva-ssa/sva1015x",
-      "manufacturer": {
-        "id": "siglent",
-        "name": "Siglent"
-      },
-      "model": {
-        "id": "sva1015x",
-        "name": "SVA1015X",
-        "displayName": "Siglent SVA1015X (LAN, 1.5 GHz)"
-      },
-      "family": {
-        "id": "siglent-sva1000x",
-        "name": "SVA1000X"
-      },
-      "capabilities": {
-        "spectrumAnalyzer": true
-      },
-      "traits": {
-        "isSpectrumAnalyzer": true
-      }
-    },
-    {
-      "deviceTypeId": "plugin:siglent-sha-sva-ssa/sva1032x",
-      "manufacturer": {
-        "id": "siglent",
-        "name": "Siglent"
-      },
-      "model": {
-        "id": "sva1032x",
-        "name": "SVA1032X",
-        "displayName": "Siglent SVA1032X (LAN, 3.2 GHz)"
-      },
-      "family": {
-        "id": "siglent-sva1000x",
-        "name": "SVA1000X"
-      },
-      "capabilities": {
-        "spectrumAnalyzer": true
-      },
-      "traits": {
-        "isSpectrumAnalyzer": true
-      }
-    },
-    {
-      "deviceTypeId": "plugin:siglent-sha-sva-ssa/sva1075x",
-      "manufacturer": {
-        "id": "siglent",
-        "name": "Siglent"
-      },
-      "model": {
-        "id": "sva1075x",
-        "name": "SVA1075X",
-        "displayName": "Siglent SVA1075X (LAN, 7.5 GHz)"
-      },
-      "family": {
-        "id": "siglent-sva1000x",
-        "name": "SVA1000X"
-      },
-      "capabilities": {
-        "spectrumAnalyzer": true
-      },
-      "traits": {
-        "isSpectrumAnalyzer": true
-      }
-    },
-    {
-      "deviceTypeId": "plugin:siglent-sha-sva-ssa/ssa3021x",
-      "manufacturer": {
-        "id": "siglent",
-        "name": "Siglent"
-      },
-      "model": {
-        "id": "ssa3021x",
-        "name": "SSA3021X",
-        "displayName": "Siglent SSA3021X (LAN, 2.1 GHz)"
-      },
-      "family": {
-        "id": "siglent-ssa3000x",
-        "name": "SSA3000X"
-      },
-      "capabilities": {
-        "spectrumAnalyzer": true
-      },
-      "traits": {
-        "isSpectrumAnalyzer": true
-      }
-    },
-    {
-      "deviceTypeId": "plugin:siglent-sha-sva-ssa/ssa3032x",
-      "manufacturer": {
-        "id": "siglent",
-        "name": "Siglent"
-      },
-      "model": {
-        "id": "ssa3032x",
-        "name": "SSA3032X",
-        "displayName": "Siglent SSA3032X (LAN, 3.2 GHz)"
-      },
-      "family": {
-        "id": "siglent-ssa3000x",
-        "name": "SSA3000X"
-      },
-      "capabilities": {
-        "spectrumAnalyzer": true
-      },
-      "traits": {
-        "isSpectrumAnalyzer": true
-      }
-    },
-    {
-      "deviceTypeId": "plugin:siglent-sha-sva-ssa/ssa3015x-plus",
-      "manufacturer": {
-        "id": "siglent",
-        "name": "Siglent"
-      },
-      "model": {
-        "id": "ssa3015x-plus",
-        "name": "SSA3015X Plus",
-        "displayName": "Siglent SSA3015X Plus (LAN, 1.5 GHz)"
-      },
-      "family": {
-        "id": "siglent-ssa3000x-plus",
-        "name": "SSA3000X Plus"
-      },
-      "capabilities": {
-        "spectrumAnalyzer": true
-      },
-      "traits": {
-        "isSpectrumAnalyzer": true
-      }
-    },
-    {
-      "deviceTypeId": "plugin:siglent-sha-sva-ssa/ssa3021x-plus",
-      "manufacturer": {
-        "id": "siglent",
-        "name": "Siglent"
-      },
-      "model": {
-        "id": "ssa3021x-plus",
-        "name": "SSA3021X Plus",
-        "displayName": "Siglent SSA3021X Plus (LAN, 2.1 GHz)"
-      },
-      "family": {
-        "id": "siglent-ssa3000x-plus",
-        "name": "SSA3000X Plus"
-      },
-      "capabilities": {
-        "spectrumAnalyzer": true
-      },
-      "traits": {
-        "isSpectrumAnalyzer": true
-      }
-    },
-    {
-      "deviceTypeId": "plugin:siglent-sha-sva-ssa/ssa3032x-plus",
-      "manufacturer": {
-        "id": "siglent",
-        "name": "Siglent"
-      },
-      "model": {
-        "id": "ssa3032x-plus",
-        "name": "SSA3032X Plus",
-        "displayName": "Siglent SSA3032X Plus (LAN, 3.2 GHz)"
-      },
-      "family": {
-        "id": "siglent-ssa3000x-plus",
-        "name": "SSA3000X Plus"
-      },
-      "capabilities": {
-        "spectrumAnalyzer": true
-      },
-      "traits": {
-        "isSpectrumAnalyzer": true
-      }
-    },
-    {
-      "deviceTypeId": "plugin:siglent-sha-sva-ssa/ssa3075x-plus",
-      "manufacturer": {
-        "id": "siglent",
-        "name": "Siglent"
-      },
-      "model": {
-        "id": "ssa3075x-plus",
-        "name": "SSA3075X Plus",
-        "displayName": "Siglent SSA3075X Plus (LAN, 7.5 GHz)"
-      },
-      "family": {
-        "id": "siglent-ssa3000x-plus",
-        "name": "SSA3000X Plus"
-      },
-      "capabilities": {
-        "spectrumAnalyzer": true
-      },
-      "traits": {
-        "isSpectrumAnalyzer": true
-      }
-    },
-    {
-      "deviceTypeId": "plugin:siglent-sha-sva-ssa/ssa3032x-r",
-      "manufacturer": {
-        "id": "siglent",
-        "name": "Siglent"
-      },
-      "model": {
-        "id": "ssa3032x-r",
-        "name": "SSA3032X-R",
-        "displayName": "Siglent SSA3032X-R (LAN, 3.2 GHz)"
-      },
-      "family": {
-        "id": "siglent-ssa3000x-r",
-        "name": "SSA3000X-R"
-      },
-      "capabilities": {
-        "spectrumAnalyzer": true
-      },
-      "traits": {
-        "isSpectrumAnalyzer": true
-      }
-    },
-    {
-      "deviceTypeId": "plugin:siglent-sha-sva-ssa/ssa3050x-r",
-      "manufacturer": {
-        "id": "siglent",
-        "name": "Siglent"
-      },
-      "model": {
-        "id": "ssa3050x-r",
-        "name": "SSA3050X-R",
-        "displayName": "Siglent SSA3050X-R (LAN, 5 GHz)"
-      },
-      "family": {
-        "id": "siglent-ssa3000x-r",
-        "name": "SSA3000X-R"
-      },
-      "capabilities": {
-        "spectrumAnalyzer": true
-      },
-      "traits": {
-        "isSpectrumAnalyzer": true
-      }
-    },
-    {
-      "deviceTypeId": "plugin:siglent-sha-sva-ssa/ssa3075x-r",
-      "manufacturer": {
-        "id": "siglent",
-        "name": "Siglent"
-      },
-      "model": {
-        "id": "ssa3075x-r",
-        "name": "SSA3075X-R",
-        "displayName": "Siglent SSA3075X-R (LAN, 7.5 GHz)"
-      },
-      "family": {
-        "id": "siglent-ssa3000x-r",
-        "name": "SSA3000X-R"
-      },
-      "capabilities": {
-        "spectrumAnalyzer": true
-      },
-      "traits": {
-        "isSpectrumAnalyzer": true
-      }
-    },
-    {
-      "deviceTypeId": "plugin:siglent-sha-sva-ssa/ssa5083a",
-      "manufacturer": {
-        "id": "siglent",
-        "name": "Siglent"
-      },
-      "model": {
-        "id": "ssa5083a",
-        "name": "SSA5083A",
-        "displayName": "Siglent SSA5083A (LAN, 13.6 GHz)"
-      },
-      "family": {
-        "id": "siglent-ssa5000a",
-        "name": "SSA5000A"
-      },
-      "capabilities": {
-        "spectrumAnalyzer": true
-      },
-      "traits": {
-        "isSpectrumAnalyzer": true
-      }
-    },
-    {
-      "deviceTypeId": "plugin:siglent-sha-sva-ssa/ssa5085a",
-      "manufacturer": {
-        "id": "siglent",
-        "name": "Siglent"
-      },
-      "model": {
-        "id": "ssa5085a",
-        "name": "SSA5085A",
-        "displayName": "Siglent SSA5085A (LAN, 26.5 GHz)"
-      },
-      "family": {
-        "id": "siglent-ssa5000a",
-        "name": "SSA5000A"
+        "id": "siglent-spectrum-analyzers",
+        "name": "Siglent Spectrum Analyzers"
       },
       "capabilities": {
         "spectrumAnalyzer": true
@@ -436,17 +62,24 @@
       "type": "checkbox",
       "label": "Find analyzers automatically",
       "default": true,
-      "help": "Looks for Siglent analyzers on the networks this computer is connected to, while SoundBase is listing devices. Turn it off on a show network where no extra traffic is wanted; analyzers can still be added under Analyzer addresses."
+      "help": "Looks for Siglent analyzers on the networks this computer is connected to, while SoundBase is listing devices. Turn it off on a show network where no extra traffic is wanted; analyzers can still be added by address."
     },
     {
       "id": "addresses",
       "type": "textinput",
       "label": "Analyzer addresses",
-      "help": "IP addresses or hostnames of Siglent analyzers, separated by commas. Needed only for an analyzer that is not found automatically, such as one on another network. Each one that answers appears in the live scan device list under its model name. Add a port as address:port only for a forwarded or non-standard port."
+      "help": "IP addresses or hostnames of Siglent analyzers, separated by commas. Needed only for an analyzer that is not found automatically, such as one on another network. Each one that answers appears in the live scan device list under its model name. You can also add one from that list with \"Siglent analyzer (by address)\"."
     }
   ],
   "stateKeys": [],
   "deviceConfigFields": [
+    {
+      "id": "host",
+      "type": "textinput",
+      "label": "IP address",
+      "manualOnly": true,
+      "help": "The analyzer's address on the network. Find it on the analyzer under System > Interface > LAN. The model is read from the analyzer when it connects."
+    },
     {
       "id": "connection",
       "type": "dropdown",
